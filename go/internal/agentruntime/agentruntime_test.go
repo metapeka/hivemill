@@ -22,8 +22,8 @@ func TestParseRuntimesParity(t *testing.T) {
 		{"all=claude", "", map[string]string{}, ""},
 		{"", "pm,coder", map[string]string{"pm": "cursor", "coder": "cursor"}, ""},
 		{"pm=claude", "pm", map[string]string{"pm": "claude"}, ""},
-		{"pm", "", nil, "agent_runtimes entry 'pm' must be role=runtime (known runtimes: claude, cursor; use *=cursor or all=cursor for every Cursor-capable role)"},
-		{"pm=bogus", "", nil, "unknown runtime 'bogus'; known: claude, cursor"},
+		{"pm", "", nil, "agent_runtimes entry 'pm' must be role=runtime (known runtimes: claude, cursor, dsh; use *=<runtime> or all=<runtime> for every capable role)"},
+		{"pm=bogus", "", nil, "unknown runtime 'bogus'; known: claude, cursor, dsh"},
 		{"evaluator=cursor", "", nil, "runtime 'cursor' allow-list is " + allowList + "; not 'evaluator'"},
 		{"x=cursor", "", nil, "runtime 'cursor' allow-list is " + allowList + "; not 'x'"},
 		{"", "zz", nil, "cursor_pilot_roles: 'zz' not in cursor allow-list (boss, cleaner, coder, director, judge, lead, pm, qa, reviewer, scout, staff-engineer)"},
@@ -44,10 +44,46 @@ func TestParseRuntimesParity(t *testing.T) {
 	if err != nil || len(all) != 11 || all["pm"] != "cursor" || all["evaluator"] != "" {
 		t.Fatalf("*=cursor: %v %v", all, err)
 	}
+	dshAll, err := ParseRuntimes("*=dsh", "")
+	if err != nil || len(dshAll) != 11 || dshAll["pm"] != "dsh" || dshAll["evaluator"] != "" {
+		t.Fatalf("*=dsh: %v %v", dshAll, err)
+	}
 	// Unicode whitespace around tokens is stripped like Python str.strip()
 	got, err := ParseRuntimes(" pm\x0b= cursor ,", "")
 	if err != nil || got["pm"] != "cursor" {
 		t.Fatalf("unicode strip: %v %v", got, err)
+	}
+}
+
+func TestPlanDsh(t *testing.T) {
+	t.Setenv("DSH_BIN", "/opt/dsh")
+	ctx := SpawnContext{Role: "coder", Name: "c1", Cwd: "/w", Model: "deepseek-chat",
+		PromptText: "role prompt", Kickoff: "do the task", AddDirs: []string{"/a"},
+		NewUUID: func() string { return "U" }}
+	p, err := PlanSpawn("dsh", ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/opt/dsh", "--profile", "headless", "--json", "--permission-mode", "workspace-write",
+		"--approval-policy", "never", "--add-dir", "/a", "role prompt\n\ndo the task"}
+	if !reflect.DeepEqual(p.Argv, want) || p.SessionID != "U" || p.Launch != "subprocess" || p.HerdrKind != "" {
+		t.Fatalf("%+v", p)
+	}
+	ctx.Role, ctx.Resume = "judge", "R"
+	p, err = PlanSpawn("dsh", ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(p.Argv, " ")
+	if p.SessionID != "R" || !strings.Contains(joined, "--session-id R") {
+		t.Fatalf("resume plan %+v", p)
+	}
+	if !strings.Contains(joined, "--permission-mode read-only") {
+		t.Fatalf("judge must be read-only: %v", p.Argv)
+	}
+	ctx.Evaluator = true
+	if _, err := PlanSpawn("dsh", ctx); err == nil {
+		t.Fatal("evaluator must stay on claude")
 	}
 }
 

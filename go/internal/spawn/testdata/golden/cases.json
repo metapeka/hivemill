@@ -168,14 +168,14 @@
    "coder",
    "",
    {
-    "err": "agent_runtimes entry 'coder' must be role=runtime (known runtimes: claude, cursor; use *=cursor or all=cursor for every Cursor-capable role)"
+    "err": "agent_runtimes entry 'coder' must be role=runtime (known runtimes: claude, cursor, dsh; use *=<runtime> or all=<runtime> for every capable role)"
    }
   ],
   [
    "coder=grok",
    "",
    {
-    "err": "unknown runtime 'grok'; known: claude, cursor"
+    "err": "unknown runtime 'grok'; known: claude, cursor, dsh"
    }
   ],
   [

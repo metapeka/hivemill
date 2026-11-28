@@ -26,10 +26,19 @@ from typing import Callable
 
 from scout import cursor_harness as ch
 
-# claude: every role (default). cursor: every role except evaluator.
+# claude: every role (default). cursor and dsh: every role except evaluator.
+DSH_ROLES = frozenset({
+    "boss", "director", "lead", "pm", "coder", "qa", "reviewer", "judge", "cleaner",
+    "staff-engineer", "scout",
+})
+
+# Roles that run with the read-only preset: they inspect the tree and must never edit it.
+DSH_READ_ONLY_ROLES = frozenset({"judge", "reviewer", "evaluator"})
+
 ALLOWED = {
     "claude": frozenset(),
     "cursor": ch.CURSOR_ROLES,
+    "dsh": DSH_ROLES,
 }
 
 KNOWN = frozenset(ALLOWED)
@@ -89,7 +98,7 @@ def parse_runtimes(agent_runtimes: str, cursor_pilot_roles: str = "") -> dict[st
                 raise ValueError(
                     f"agent_runtimes entry {part!r} must be role=runtime "
                     f"(known runtimes: {', '.join(sorted(KNOWN))}; "
-                    f"use *=cursor or all=cursor for every Cursor-capable role)"
+                    f"use *=<runtime> or all=<runtime> for every capable role)"
                 )
             role, _, runtime = part.partition("=")
             role, runtime = role.strip(), runtime.strip()
@@ -126,6 +135,8 @@ def plan_spawn(runtime: str, ctx: SpawnContext) -> SpawnPlan:
         return _plan_claude(ctx)
     if runtime == "cursor":
         return _plan_cursor(ctx)
+    if runtime == "dsh":
+        return _plan_dsh(ctx)
     raise ValueError(f"no planner for runtime {runtime!r}")
 
 
@@ -231,6 +242,51 @@ def _plan_cursor(ctx: SpawnContext) -> SpawnPlan:
         session_id=sid,
         workspace=ws_r,
     )
+
+
+def find_dsh_binary() -> str | None:
+    """$DSH_BIN, else dsh on PATH, else None."""
+    p = (os.environ.get("DSH_BIN") or "").strip()
+    if p:
+        return p
+    return shutil.which("dsh")
+
+
+def dsh_permission_mode(role: str) -> str:
+    """The dsh permission preset of one role."""
+    return "read-only" if role in DSH_READ_ONLY_ROLES else "workspace-write"
+
+
+def _plan_dsh(ctx: SpawnContext) -> SpawnPlan:
+    """DeepSeek Harness via `dsh --profile headless` on the subprocess path (herdr has no dsh kind)."""
+    if ctx.evaluator or ctx.role == "evaluator":
+        raise ValueError("runtime dsh: evaluator/skilleval stays on Claude")
+    binary = find_dsh_binary()
+    if not binary:
+        raise FileNotFoundError(
+            "dsh runtime: dsh not on PATH; install @deepseek-ai/dsh or set DSH_BIN")
+    task = ctx.kickoff
+    if (ctx.prompt_text or "").strip():
+        task = ctx.prompt_text.strip() + "\n\n" + ctx.kickoff
+    mode = dsh_permission_mode(ctx.role)
+    argv = [binary, "--profile", "headless", "--json",
+            "--permission-mode", mode, "--approval-policy", "never"]
+    if ctx.resume:
+        # --session-id adopts an existing persisted session; an unknown id is an error
+        argv += ["--session-id", ctx.resume]
+    for d in ctx.add_dirs:
+        argv += ["--add-dir", d]
+    argv.append(task)
+    sid = ctx.resume or ctx.session_id or str(uuid.uuid4())
+    notes = [
+        "dsh runs headless through launch_subprocess (herdr has no dsh kind)",
+        f"permission-mode {mode}, approval-policy never",
+        # shortcut: ctx.model is not passed because the headless app has no --model flag; the model comes from
+        # the dsh profile, so per-role model routing needs one profile per model.
+        "model routing comes from the dsh profile (ctx.model not passed)",
+    ]
+    return SpawnPlan(runtime="dsh", argv=argv, herdr_kind=None, launch="subprocess", binary=binary,
+                     notes=notes, session_id=sid, workspace=Path(ctx.cwd).resolve())
 
 
 def launch_subprocess(plan: SpawnPlan, *, cwd: Path, env: dict, log_path: Path) -> subprocess.Popen:

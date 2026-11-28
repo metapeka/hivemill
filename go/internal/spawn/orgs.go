@@ -88,15 +88,24 @@ func OrgName(org, base string) string {
 // KnownRuntimes is agent_runtime.KNOWN; cursorRoles is cursor_harness.CURSOR_ROLES (the cursor allow-list).
 var cursorRoles = []string{"boss", "director", "lead", "pm", "coder", "qa", "reviewer", "judge", "cleaner", "staff-engineer", "scout"}
 
-var knownRuntimes = []string{"claude", "cursor"}
+// dshRoles is the DeepSeek Harness allow-list: the same eleven roles as Cursor (the evaluator stays on Claude).
+var dshRoles = []string{"boss", "director", "lead", "pm", "coder", "qa", "reviewer", "judge", "cleaner", "staff-engineer", "scout"}
+
+var knownRuntimes = []string{"claude", "cursor", "dsh"}
 
 func allowedRoles(rt string) []string {
-	if rt == "cursor" {
-		s := append([]string(nil), cursorRoles...)
-		sort.Strings(s)
-		return s
+	var roles []string
+	switch rt {
+	case "cursor":
+		roles = cursorRoles
+	case "dsh":
+		roles = dshRoles
+	default:
+		return nil
 	}
-	return nil
+	s := append([]string(nil), roles...)
+	sort.Strings(s)
+	return s
 }
 
 func sortedKnown() string { return strings.Join(knownRuntimes, ", ") }
@@ -116,7 +125,7 @@ func ParseRuntimes(agentRuntimes, cursorPilotRoles string) (map[string]string, e
 			}
 			role, rt, ok := strings.Cut(part, "=")
 			if !ok {
-				return nil, fmt.Errorf("agent_runtimes entry %s must be role=runtime (known runtimes: %s; use *=cursor or all=cursor for every Cursor-capable role)", pyRepr(part), sortedKnown())
+				return nil, fmt.Errorf("agent_runtimes entry %s must be role=runtime (known runtimes: %s; use *=<runtime> or all=<runtime> for every capable role)", pyRepr(part), sortedKnown())
 			}
 			role, rt = pyStrip(role), pyStrip(rt)
 			if !inList(knownRuntimes, rt) {

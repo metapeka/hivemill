@@ -14,19 +14,34 @@ import (
 	"syscall"
 
 	"factory/go/internal/cursorharness"
+	"factory/go/internal/dshharness"
 )
 
 // Known is KNOWN: the runtime names.
-var Known = []string{"claude", "cursor"}
+var Known = []string{"claude", "cursor", "dsh"}
 
-func known(rt string) bool { return rt == "claude" || rt == "cursor" }
+func known(rt string) bool { return rt == "claude" || rt == "cursor" || rt == "dsh" }
 
-// allowed is ALLOWED[runtime]: claude takes every role (nil), cursor takes the harness allow-list.
+// allowed is ALLOWED[runtime]: claude takes every role (nil), cursor and dsh take their harness allow-lists.
 func allowed(rt string) map[string]bool {
-	if rt == "cursor" {
+	switch rt {
+	case "cursor":
 		return cursorharness.CursorRoles
+	case "dsh":
+		return dshharness.DshRoles
 	}
 	return nil
+}
+
+// rolesOf is sorted(ALLOWED[runtime]) for the expansion of "*=<runtime>" and for error text.
+func rolesOf(rt string) []string {
+	m := allowed(rt)
+	out := make([]string, 0, len(m))
+	for r := range m {
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func sortedKnown() string {
@@ -129,7 +144,7 @@ func ParseRuntimesOrdered(agentRuntimes, cursorPilotRoles string) ([]RolePair, e
 			role, runtime, found := strings.Cut(part, "=")
 			if !found {
 				return nil, fmt.Errorf("agent_runtimes entry %s must be role=runtime (known runtimes: %s; "+
-					"use *=cursor or all=cursor for every Cursor-capable role)", pyRepr(part), sortedKnown())
+					"use *=<runtime> or all=<runtime> for every capable role)", pyRepr(part), sortedKnown())
 			}
 			role, runtime = cursorharness.PyStrip(role), cursorharness.PyStrip(runtime)
 			if !known(runtime) {
@@ -139,14 +154,14 @@ func ParseRuntimesOrdered(agentRuntimes, cursorPilotRoles string) ([]RolePair, e
 				if runtime == "claude" {
 					continue // explicit all-claude: the default already is Claude
 				}
-				for _, r := range cursorharness.SortedRoles() {
+				for _, r := range rolesOf(runtime) {
 					out.set(r, runtime)
 				}
 				continue
 			}
 			if runtime != "claude" && !allowed(runtime)[role] {
 				return nil, fmt.Errorf("runtime %s allow-list is %s; not %s", pyRepr(runtime),
-					pyList(cursorharness.SortedRoles()), pyRepr(role))
+					pyList(rolesOf(runtime)), pyRepr(role))
 			}
 			out.set(role, runtime)
 		}
@@ -203,6 +218,8 @@ func PlanSpawn(runtime string, ctx SpawnContext) (SpawnPlan, error) {
 		return planClaude(ctx)
 	case "cursor":
 		return planCursor(ctx)
+	case "dsh":
+		return planDsh(ctx)
 	}
 	return SpawnPlan{}, fmt.Errorf("no planner for runtime %s", pyRepr(runtime))
 }
@@ -309,6 +326,46 @@ func planCursor(ctx SpawnContext) (SpawnPlan, error) {
 	}
 	return SpawnPlan{Runtime: "cursor", Argv: argv, HerdrKind: "cursor", Launch: "herdr-kind", Binary: binary,
 		Notes: notes, Prepared: &prepared, SessionID: sid, Workspace: wsR}, nil
+}
+
+// planDsh is DeepSeek Harness through `dsh --profile headless` on the subprocess path: herdr has no "dsh" kind,
+// so there is no pane and the NDJSON run events land in the spawn log.
+func planDsh(ctx SpawnContext) (SpawnPlan, error) {
+	if ctx.Evaluator || ctx.Role == "evaluator" {
+		return SpawnPlan{}, errors.New("runtime dsh: evaluator/skilleval stays on Claude")
+	}
+	binary := dshharness.FindDshBinary()
+	if binary == "" {
+		return SpawnPlan{}, errors.New("dsh runtime: dsh not on PATH; install @deepseek-ai/dsh or set DSH_BIN")
+	}
+	task := ctx.Kickoff
+	if p := cursorharness.PyStrip(ctx.PromptText); p != "" {
+		task = p + "\n\n" + ctx.Kickoff
+	}
+	argv, err := dshharness.BuildHeadlessArgv(binary, dshharness.Args{
+		Task: task, Role: ctx.Role, Resume: ctx.Resume, AddDirs: ctx.AddDirs,
+	})
+	if err != nil {
+		return SpawnPlan{}, err
+	}
+	sid := ctx.Resume
+	if sid == "" {
+		sid = ctx.SessionID
+	}
+	if sid == "" {
+		if sid, err = ctx.uuid(); err != nil {
+			return SpawnPlan{}, err
+		}
+	}
+	notes := []string{
+		"dsh runs headless through LaunchSubprocess (herdr has no dsh kind)",
+		"permission-mode " + dshharness.PermissionMode(ctx.Role) + ", approval-policy never",
+		// shortcut: ctx.Model is not passed because the headless app has no --model flag; the model comes from the
+		// dsh profile, so per-role model routing needs one profile per model. Add when model routing must be per role.
+		"model routing comes from the dsh profile (ctx.Model not passed)",
+	}
+	return SpawnPlan{Runtime: "dsh", Argv: argv, Launch: "subprocess", Binary: binary, Notes: notes,
+		SessionID: sid, Workspace: absResolve(ctx.Cwd)}, nil
 }
 
 func contains(s []string, x string) bool {
