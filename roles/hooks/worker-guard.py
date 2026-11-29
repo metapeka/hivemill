@@ -370,15 +370,17 @@ def _ancestors(path):
 
 EXPORT_ANCESTORS = set().union(*(_ancestors(d) for d in RUN_EXPORT))  # run/, the live home, ~, its parents, /
 # T-0925: protected trees for workers, one more layer over the cfg_* detector: ~/.local/go (the Go toolchain: its go.env
-# applies GOFLAGS even with GOENV=off) and ~/.config/go (go env -w), the guard trees above, and four trees INSIDE the live
-# checkout (go/, roles/hooks, roles/settings, bin/: the tick builds, runs and renders from them). Only these four, not the
+# applies GOFLAGS even with GOENV=off) and ~/.config/go (go env -w), the guard trees above, and six trees INSIDE the live
+# checkout (go/, roles/hooks, roles/settings, bin/, db/, run/: the tick builds, runs and renders from them, and db/ + run/
+# hold the factory database, the rendered settings, the prompt files and the run state). Only these six, not the
 # whole live checkout. Reads and runs stay allowed; worktrees are not under them.
-PROT_LIVE_SUBDIRS = ("go", "roles/hooks", "roles/settings", "bin")
+PROT_LIVE_SUBDIRS = ("go", "roles/hooks", "roles/settings", "bin", "db", "run")
 PROT_MARKERS = (".local/go", ".config/go", ".local/lib/factory", ".config/factory", "roles/hooks", "roles/settings",
                 "run/settings", "run/guard_impl", "run/cli_impl")  # an expansion we cannot resolve that spells one of these counts
 PROT_WHY = ("it is a protected tree for workers (~/.local/go and ~/.config/go: the Go toolchain and `go env -w`; ~/.local/bin: first on the tick's PATH; "
             "~/.config/factory, ~/.local/lib/factory, <live>/run/settings, <live>/run/guard_impl: the guard; <live>/go, "
-            "<live>/bin, <live>/roles/hooks, <live>/roles/settings: what the tick builds, runs and renders); only the owner "
+            "<live>/bin, <live>/roles/hooks, <live>/roles/settings: what the tick builds, runs and renders; <live>/db and "
+            "<live>/run: the factory database, the prompt files and the run state); only the owner "
             "and the tick change them. Work in your worktree")
 
 

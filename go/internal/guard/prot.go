@@ -9,17 +9,19 @@ import (
 
 // T-0925: the protected trees for workers (ports of prot_trees, prot_path, prot_glob, prot_edit_path, opt_values,
 // Analyzer.prot_hit, prot_redirect and prot_write of worker-guard.py). One layer over the cfg_* detector: ~/.local/go
-// and ~/.config/go, the guard trees, and four trees inside the live checkout (go/, roles/hooks, roles/settings, bin/).
-// Reads and runs stay allowed; a worktree is not under them.
+// and ~/.config/go, the guard trees, and six trees inside the live checkout (go/, roles/hooks, roles/settings, bin/,
+// db/, run/: the factory database, the prompt files and the run state). Reads and runs stay allowed; a worktree is not
+// under them.
 
-var protLiveSubdirs = [][]string{{"go"}, {"roles", "hooks"}, {"roles", "settings"}, {"bin"}}
+var protLiveSubdirs = [][]string{{"go"}, {"roles", "hooks"}, {"roles", "settings"}, {"bin"}, {"db"}, {"run"}}
 
 var protMarkers = []string{".local/go", ".config/go", ".local/lib/factory", ".config/factory", "roles/hooks", "roles/settings",
 	"run/settings", "run/guard_impl", "run/cli_impl"}
 
 const protWhy = "it is a protected tree for workers (~/.local/go and ~/.config/go: the Go toolchain and `go env -w`; ~/.local/bin: first on the tick's PATH; " +
 	"~/.config/factory, ~/.local/lib/factory, <live>/run/settings, <live>/run/guard_impl: the guard; <live>/go, " +
-	"<live>/bin, <live>/roles/hooks, <live>/roles/settings: what the tick builds, runs and renders); only the owner " +
+	"<live>/bin, <live>/roles/hooks, <live>/roles/settings: what the tick builds, runs and renders; <live>/db and " +
+	"<live>/run: the factory database, the prompt files and the run state); only the owner " +
 	"and the tick change them. Work in your worktree"
 
 // protTrees is prot_trees: the protected trees, each spelled and resolved. The live homes are the passwd-derived ones,

@@ -20,7 +20,7 @@ func protFixture(t *testing.T) (live, wt, other string) {
 	}
 	live, other = filepath.Join(root, "live"), filepath.Join(root, "other")
 	wt = filepath.Join(live, "worktrees", "G-000-T-0000")
-	for _, d := range []string{"bin", "go", "roles/hooks", "roles/settings"} {
+	for _, d := range []string{"bin", "go", "roles/hooks", "roles/settings", "db", "run"} {
 		for _, base := range []string{live, wt} {
 			if err := os.MkdirAll(filepath.Join(base, d), 0o755); err != nil {
 				t.Fatal(err)
@@ -47,6 +47,7 @@ func TestProtTreesBlocked(t *testing.T) {
 		"cd $X && tar -xf a.tar", "tar --one-top-level=$HOME/.local/lib/factory -xf a.tar",
 		"git clone URL @L/bin/x", "git -C ~/.local/go clone URL", "git clone --separate-git-dir ~/.local/go/g URL /tmp/z",
 		"rm -r @L/go", "sed -i s/a/b/ @L/bin/factory_cli.py", "mv @L/bin /tmp/y",
+		"echo x > @L/db/factory.db", "echo x > @L/run/zz.prompt.md", "tee @L/run/zz.log", "rm -rf @L/db", "rm -rf @L/run",
 	}
 	for _, c := range cmds {
 		c = strings.ReplaceAll(c, "@L", live)
@@ -66,7 +67,8 @@ func TestProtTreesAllowed(t *testing.T) {
 		"go env", "go env GOFLAGS", "go version", "tar -tf a.tar", "unzip -l a.zip", "tar -czf /tmp/x.tgz -C ~/.local/go .",
 		"cat ~/.local/go/go.env", "cp ~/.local/go/go.env /tmp/x", "echo x > ~/.local/gox/y", "echo x > @L/binx/y",
 		"echo x > @L/gox/y", "echo x > @L/README.md", "cat @L/bin/factory_cli.py", "@L/bin/factory whoami",
-		"echo x > @L/worktrees/G-000-T-0000/bin/x", "git clone URL /tmp/x",
+		"echo x > @L/worktrees/G-000-T-0000/bin/x", "echo x > @L/worktrees/G-000-T-0000/db/x",
+		"echo x > @L/worktrees/G-000-T-0000/run/x", "git clone URL /tmp/x",
 	}
 	for _, c := range cmds {
 		c = strings.ReplaceAll(c, "@L", live)
@@ -92,7 +94,8 @@ func TestProtEditTools(t *testing.T) {
 	home := mustHost().pwDir
 	for _, p := range []string{home + "/.local/lib/factory/worker-guard", home + "/.config/factory/live_home",
 		home + "/.local/go/go.env", home + "/.config/go/env", live + "/bin/factory_cli.py", live + "/go/cmd/x.go",
-		live + "/roles/hooks/worker-guard.py", live + "/roles/settings/coder.json.in", live + "/run/settings/coder.json"} {
+		live + "/roles/hooks/worker-guard.py", live + "/roles/settings/coder.json.in", live + "/run/settings/coder.json",
+		live + "/db/factory.db", live + "/run/zz-coder.prompt.md", live + "/run/zz-coder.dsh.log"} {
 		data := map[string]any{"tool_name": "Write", "tool_input": map[string]any{"file_path": p}, "cwd": wt}
 		if rc, _ := PersistEdit(data, "coder"); rc != 2 {
 			t.Errorf("Write %s: exit %d, want 2", p, rc)

@@ -19,8 +19,9 @@ _tmp = []
 def setUpModule():
     root = os.path.realpath(tempfile.mkdtemp(prefix="prot-trees-"))
     _tmp.append(root)
-    for d in ("other", "live/bin", "live/go", "live/roles/hooks", "live/roles/settings", "live/docs",
-              "live/worktrees/G-000-T-0000/bin", "live/worktrees/G-000-T-0000/go", "live/worktrees/G-000-T-0000/roles/hooks"):
+    for d in ("other", "live/bin", "live/go", "live/roles/hooks", "live/roles/settings", "live/db", "live/run", "live/docs",
+              "live/worktrees/G-000-T-0000/bin", "live/worktrees/G-000-T-0000/go", "live/worktrees/G-000-T-0000/roles/hooks",
+              "live/worktrees/G-000-T-0000/db", "live/worktrees/G-000-T-0000/run"):
         os.makedirs(os.path.join(root, d))
 
 
@@ -796,6 +797,25 @@ class GoToolchainForWorkers(ProtTreesCase):
         for role in ("pm", "judge"):
             for cmd in (self.G + "go test ./...", self.G + "go mod download"):
                 self.assertEqual(run(cmd, "wt", role=role).returncode, 0, f"{role}: {cmd!r}")
+
+
+class LiveDbAndRun(ProtTreesCase):
+    """db/ and run/ are protected like the four build trees: the factory database, the prompt files and the run state.
+    A dsh agent has no Claude permissions layer, so these trees are the only thing between it and the live DB."""
+
+    def test_edit_tools_blocked(self):
+        for path in ("@L@/db/factory.db", "@L@/run/zz-coder.prompt.md", "@L@/run/zz-coder.dsh.log"):
+            for cwd in ("other", "live", "wt"):
+                r = run(tool=("Edit", path.replace("@L@", paths()["live"])), cwd=cwd)
+                self.assertEqual(r.returncode, 2, f"Edit {path} from {cwd}: {r.returncode} {r.stderr}")
+
+    def test_bash_writes_blocked(self):
+        self.blocked(["echo x > @L@/db/factory.db", "echo x > @L@/run/zz-coder.prompt.md",
+                      "tee @L@/run/zz.log", "rm -rf @L@/db", "rm -rf @L@/run"])
+
+    def test_worktree_and_scratch_writes_allowed(self):
+        self.allowed(["echo x > db/x", "echo x > run/x", "rm -rf db", "rm -rf run"], cwds=("wt",))
+        self.allowed(["echo x > /tmp/db/x", "echo x > /tmp/run/x"], cwds=("other",))
 
 
 if __name__ == "__main__":
