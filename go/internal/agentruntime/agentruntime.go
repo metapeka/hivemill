@@ -342,8 +342,24 @@ func planDsh(ctx SpawnContext) (SpawnPlan, error) {
 	if p := cursorharness.PyStrip(ctx.PromptText); p != "" {
 		task = p + "\n\n" + ctx.Kickoff
 	}
+	// A provider-qualified model id ("cline-pass/deepseek-...") gets its own dsh profile, because the headless app
+	// has no --model flag: the model comes from the profile. Claude ids carry no "/" and keep the shipped profile.
+	model := cursorharness.PyStrip(ctx.Model)
+	profile := ""
+	if strings.Contains(model, "/") {
+		// A dsh effort level is model-specific and a wrong one fails the whole run, so it is opt-in: DSH_EFFORT.
+		effort := strings.TrimSpace(os.Getenv("DSH_EFFORT"))
+		profile = dshharness.ProfileName(model, effort)
+		id, keyEnv, api, base := dshharness.ProviderOptsFromEnv()
+		if err := dshharness.EnsureProfile(dshharness.ProfileOpts{
+			Home: dshharness.Home(), Profile: profile, ProviderID: id, APIKeyEnv: keyEnv,
+			API: api, BaseURL: base, Model: model, Effort: effort,
+		}); err != nil {
+			return SpawnPlan{}, err
+		}
+	}
 	argv, err := dshharness.BuildHeadlessArgv(binary, dshharness.Args{
-		Task: task, Role: ctx.Role, Resume: ctx.Resume, AddDirs: ctx.AddDirs,
+		Task: task, Role: ctx.Role, Profile: profile, Resume: ctx.Resume, AddDirs: ctx.AddDirs,
 	})
 	if err != nil {
 		return SpawnPlan{}, err
@@ -360,9 +376,11 @@ func planDsh(ctx SpawnContext) (SpawnPlan, error) {
 	notes := []string{
 		"dsh runs headless through LaunchSubprocess (herdr has no dsh kind)",
 		"permission-mode " + dshharness.PermissionMode(ctx.Role) + ", approval-policy never",
-		// shortcut: ctx.Model is not passed because the headless app has no --model flag; the model comes from the
-		// dsh profile, so per-role model routing needs one profile per model. Add when model routing must be per role.
-		"model routing comes from the dsh profile (ctx.Model not passed)",
+	}
+	if profile != "" {
+		notes = append(notes, "model "+model+" via profile "+profile)
+	} else {
+		notes = append(notes, "model comes from the dsh headless profile (no provider-qualified model id)")
 	}
 	return SpawnPlan{Runtime: "dsh", Argv: argv, Launch: "subprocess", Binary: binary, Notes: notes,
 		SessionID: sid, Workspace: absResolve(ctx.Cwd)}, nil

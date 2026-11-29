@@ -1,7 +1,10 @@
 package dshharness
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -35,5 +38,54 @@ func TestBuildHeadlessArgvResumeAndReadOnly(t *testing.T) {
 func TestBuildHeadlessArgvRejectsEmptyTask(t *testing.T) {
 	if _, err := BuildHeadlessArgv("dsh", Args{Task: "  ", Role: "coder"}); err == nil {
 		t.Fatal("want error for empty task")
+	}
+}
+
+func TestProfileName(t *testing.T) {
+	cases := []struct{ model, effort, want string }{
+		{"", "", "headless"},
+		{"cline-pass/deepseek-v4.1-flash-1017", "", "dsh-cline-pass-deepseek-v4-1-flash-1017"},
+		{"cline-pass/deepseek-v4.1-flash-1017", "high", "dsh-cline-pass-deepseek-v4-1-flash-1017-high"},
+		{"deepseek/deepseek-v4-pro", "", "dsh-deepseek-deepseek-v4-pro"},
+		{"  vendor/Model:X  ", "", "dsh-vendor-model-x"},
+	}
+	for _, c := range cases {
+		if got := ProfileName(c.model, c.effort); got != c.want {
+			t.Errorf("ProfileName(%q,%q) = %q want %q", c.model, c.effort, got, c.want)
+		}
+	}
+}
+
+func TestEnsureProfile(t *testing.T) {
+	home := t.TempDir()
+	model := "cline-pass/deepseek-v4.1-flash-1017"
+	if err := EnsureProfile(ProfileOpts{Home: home, Profile: "dsh-x", Model: model, Effort: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, "profiles", "dsh-x")
+	for _, name := range []string{"package.json", "cordis.yml", "pnpm-workspace.yaml", "cordis.patch.yml"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	patch, err := os.ReadFile(filepath.Join(dir, "cordis.patch.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{model, "reasoningEffort: high", "apiKeyEnv: CLINE_API_KEY",
+		"api: openai-completions", "https://api.cline.bot/api/v1"} {
+		if !strings.Contains(string(patch), want) {
+			t.Errorf("patch lacks %q:\n%s", want, patch)
+		}
+	}
+	// The key itself must never reach the profile.
+	if strings.Contains(string(patch), "sk_") {
+		t.Errorf("patch carries a literal key:\n%s", patch)
+	}
+}
+
+func TestEnsureProfileSkipsHeadless(t *testing.T) {
+	if err := EnsureProfile(ProfileOpts{Profile: "headless"}); err != nil {
+		t.Fatal(err)
 	}
 }
