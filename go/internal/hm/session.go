@@ -108,6 +108,7 @@ func trustPath(e Env, clone string) error {
 type Launch struct {
 	Role, Name, Cwd, Model, Effort, PromptFile, Kickoff string
 	Resume                                              string // a session id: relaunch it with `claude --resume`
+	Base                                                string // the run's base branch, for a dsh session's review note
 	Env                                                 map[string]string
 	// SessRole is the hm_sessions role (default task, or judge for task-judge); Task is the hm_sessions task when the
 	// session has no run (the planner).
@@ -119,6 +120,9 @@ type Launch struct {
 // kickoff. It returns the session id given to claude with --session-id, so spend maps to the task from the first request.
 // run is nil for a session that belongs to no run (the planner): its events then carry no task.
 func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
+	if r.runtimeFor(l.Role) == "dsh" {
+		return r.startDshSession(run, l)
+	}
 	task, goal := l.Task, ""
 	if run != nil {
 		task, goal = run.Task, run.Goal
@@ -346,6 +350,7 @@ func (r *Runner) Close(name string) {
 		return
 	}
 	_ = r.Store.AgentEnded(name) // first: a hook that kills its own terminal does not outlive the kill
+	r.killDsh(name)              // a dsh session is a process, not an hc terminal
 	r.Tools.HC("kill", name)
 	_ = os.RemoveAll(filepath.Join(sessionTmpRoot(r.Env.UserHome), name)) // a missing dir is no error
 }

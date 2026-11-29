@@ -108,14 +108,33 @@ func (r *Runner) lock(task string, wait bool) *os.File {
 
 // ModelFor picks the session model: model_task / model_task-judge override, else risk_model or model. Fable is refused.
 func (r *Runner) ModelFor(risky bool) (string, string, error) {
+	return r.ModelForRuntime(risky, "claude")
+}
+
+// ModelForRuntime is ModelFor for one runtime: a dsh session takes a provider-qualified model id (the claude-only rule
+// is about Claude Code), and a reasoning effort dsh knows.
+func (r *Runner) ModelForRuntime(risky bool, runtime string) (string, string, error) {
 	m := r.Store.Cfg("model")
 	if risky {
 		m = r.Store.Cfg("risk_model")
 	}
+	eff := r.Store.Cfg("effort")
+	if runtime == "dsh" {
+		if strings.TrimSpace(m) == "" {
+			return "", "", errors.New("model is empty: set `hivemill config model <provider>/<model>` for dsh")
+		}
+		switch eff {
+		case "low", "medium", "high":
+		case "xhigh", "max":
+			eff = "high"
+		default:
+			return "", "", fmt.Errorf("effort %q must be low, medium, high, xhigh or max", eff)
+		}
+		return m, eff, nil
+	}
 	if !strings.HasPrefix(m, "claude-") || strings.Contains(m, "fable") {
 		return "", "", fmt.Errorf("model %q refused: use a claude-sonnet-* or claude-opus-* id (never Fable)", m)
 	}
-	eff := r.Store.Cfg("effort")
 	switch eff {
 	case "low", "medium", "high", "xhigh", "max":
 	default:
@@ -234,7 +253,8 @@ func (r *Runner) Start(id string) error {
 		return fmt.Errorf("%w: %s: its project has no repo_path or gh_repo", ErrRefused, id)
 	}
 	risky, why := Risk(r.Env.Home, t, nil)
-	model, effort, err := r.ModelFor(risky)
+	rt := r.runtimeFor("task")
+	model, effort, err := r.ModelForRuntime(risky, rt)
 	if err != nil {
 		return err
 	}
@@ -298,7 +318,7 @@ func (r *Runner) Start(id string) error {
 	// claude-coder-t-NNNN(-aN); the lane's own suffix -a7 keeps the name apart from old-pipeline coders.
 	name := "claude-coder-" + strings.ToLower(id) + "-a7"
 	run := &Run{Task: id, Goal: t.Goal, Project: t.Project, Repo: t.GHRepo, Base: t.Base, Worktree: wt, Branch: branch, Agent: name,
-		State: Working, Round: 1, Risky: risky, RiskWhy: why, Model: model, Effort: effort, Dispatched: nowISO(), RoundStart: nowISO(),
+		State: Working, Runtime: rt, Round: 1, Risky: risky, RiskWhy: why, Model: model, Effort: effort, Dispatched: nowISO(), RoundStart: nowISO(),
 		Criteria: len(Criteria(t.Acceptance)), CINone: ciNone, Machine: pl.Machine, WorkflowAgents: workflowAgents(r.Store, t),
 		Mirror: mirror, RemoteHome: remoteHome}
 	if err := r.Store.PutRun(run); err != nil {
@@ -552,6 +572,10 @@ func (r *Runner) resumeAs(run *Run, kind, text string) {
 		run.RescuedHead = run.Head
 	}
 	_ = r.Store.TaskStatus(run.Task, "in_progress", "")
+	if run.Runtime == "dsh" {
+		r.resumeDsh(run, text)
+		return
+	}
 	send := r.Prompt
 	list, listed := Terminals(r.Tools)
 	relaunch := listed && !alive(list, true, run.Agent) && !(run.Machine != "" && machineDown(r.Tools, run.Machine)) &&
@@ -694,6 +718,14 @@ func (r *Runner) Advance(task string, list []Terminal, listed bool) (string, err
 	}
 	if r.poll != nil && (run.State == Gated || run.State == Merging) {
 		r.rerunPending(run)
+	}
+	// A dsh session is a process, not an hc terminal: when it exits, the runner does what the Stop hook does for Claude.
+	if run.Runtime == "dsh" && (run.State == Working || run.State == Judging) && !r.dshRunning(dshSessionName(run)) {
+		if run.State == Working {
+			r.finishDshWorking(run)
+		} else {
+			r.finishDshJudging(run)
+		}
 	}
 	switch run.State {
 	case Working:

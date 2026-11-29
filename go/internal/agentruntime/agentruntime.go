@@ -84,6 +84,7 @@ type SpawnContext struct {
 	Resume                                      string
 	Fresh                                       bool
 	Effort                                      []string
+	EffortLevel                                 string // a named reasoning effort (dsh), when the caller knows it; "" = DSH_EFFORT
 	AppendPromptFile                            string
 	SessionID                                   string
 	Evaluator                                   bool
@@ -347,8 +348,12 @@ func planDsh(ctx SpawnContext) (SpawnPlan, error) {
 	model := cursorharness.PyStrip(ctx.Model)
 	profile := ""
 	if strings.Contains(model, "/") {
-		// A dsh effort level is model-specific and a wrong one fails the whole run, so it is opt-in: DSH_EFFORT.
-		effort := strings.TrimSpace(os.Getenv("DSH_EFFORT"))
+		// A dsh effort level is model-specific and a wrong one fails the whole run, so it is opt-in: the caller's
+		// EffortLevel, else DSH_EFFORT.
+		effort := strings.TrimSpace(ctx.EffortLevel)
+		if effort == "" {
+			effort = strings.TrimSpace(os.Getenv("DSH_EFFORT"))
+		}
 		profile = dshharness.ProfileName(model, effort)
 		id, keyEnv, api, base := dshharness.ProviderOptsFromEnv()
 		if err := dshharness.EnsureProfile(dshharness.ProfileOpts{

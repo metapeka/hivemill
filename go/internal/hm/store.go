@@ -28,6 +28,7 @@ type Run struct {
 	Task, Goal, Project, Repo, Base, Worktree, Branch, Agent  string
 	Judges                                                    []string
 	State                                                     string // working | gated | judging | judged | merging | merged | failed | reverted | cancelled
+	Runtime                                                   string `json:",omitempty"` // session runtime: "" = claude, "dsh" = headless subprocess
 	Round, GateBlocks, GateBlocksTotal, JudgeRounds, CIRounds int
 	JudgeBlocks, Refreshes, RerunFailures                     int
 	Risky                                                     bool

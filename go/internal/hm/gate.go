@@ -633,7 +633,10 @@ func (r *Runner) Gate(run *Run) *GateRecord {
 		add("review", false, fmt.Sprintf("findings.json is for head %.9s, not HEAD %.9s: run /code-review on the current head and rewrite "+
 			"the file with \"head\": the output of `git rev-parse HEAD`", fhead, rec.Head))
 	}
-	if !r.ReviewRan(run) {
+	if run.Runtime == "dsh" {
+		ok, note := dshReviewRan(at, run, rec.Head)
+		add("review", ok, note)
+	} else if !r.ReviewRan(run) {
 		add("review", false, "no /code-review ran in this round: run /code-review, fix the findings, commit, then write .hivemill/findings.json")
 	} else {
 		rec.Checks["review"] = "/code-review ran in this round"
@@ -933,31 +936,7 @@ func (r *Runner) GateHook(in io.Reader, out io.Writer) error {
 		return nil
 	}
 	if len(rec.Problems) == 0 {
-		run.State, run.Head, run.PRURL, run.Tier, run.Gated, run.LastGate = Gated, rec.Head, rec.PRURL, rec.Tier, nowISO(), rec
-		fixed := 0
-		for _, f := range rec.Findings {
-			if strings.HasPrefix(strings.ToLower(f.Resolution), "fixed") {
-				fixed++
-			}
-		}
-		run.FindingsTotal += len(rec.Findings)
-		run.FindingsFixed += fixed
-		run.Proven, run.Manual = 0, 0
-		for _, x := range rec.Reruns {
-			if x.OK != nil && *x.OK {
-				run.Proven++
-			}
-			if x.Kind == "manual" {
-				run.Manual++
-			}
-		}
-		_ = r.Store.TaskPR(run.Task, rec.PRURL, rec.Tier)
-		_ = r.Store.TaskStatus(run.Task, "in_review", "")
-		_ = r.Store.Event(r.actor(), "task", run.Task, "run-gate-pass", map[string]any{"head": rec.Head, "round": run.Round})
-		_ = r.Log.Emit("review.findings", run, Event{Session: h.SessionID, Role: "review", Data: map[string]any{"count": len(rec.Findings),
-			"fixed": fixed, "findings": rec.Findings}})
-		_ = r.Log.Emit("gate.passed", run, Event{Session: h.SessionID, Role: "task", Data: map[string]any{"head": rec.Head,
-			"round": run.Round, "reruns": rec.Reruns, "tier": rec.Tier}})
+		r.gatePassed(run, rec, h.SessionID)
 		return nil
 	}
 	// A block counts toward the cap only when it repeats the last block's problems: a session that fixes one problem and
@@ -986,6 +965,35 @@ func (r *Runner) GateHook(in io.Reader, out io.Writer) error {
 	}
 	return json.NewEncoder(out).Encode(map[string]string{"decision": "block",
 		"reason": fmt.Sprintf("Factory gate (%d/%d): fix these, then stop again:\n- %s", run.GateBlocks, limit, strings.Join(rec.Problems, "\n- "))})
+}
+
+// gatePassed moves a run past the gate: both the Claude Stop hook and a dsh session that exited use it.
+func (r *Runner) gatePassed(run *Run, rec *GateRecord, sid string) {
+	run.State, run.Head, run.PRURL, run.Tier, run.Gated, run.LastGate = Gated, rec.Head, rec.PRURL, rec.Tier, nowISO(), rec
+	fixed := 0
+	for _, f := range rec.Findings {
+		if strings.HasPrefix(strings.ToLower(f.Resolution), "fixed") {
+			fixed++
+		}
+	}
+	run.FindingsTotal += len(rec.Findings)
+	run.FindingsFixed += fixed
+	run.Proven, run.Manual = 0, 0
+	for _, x := range rec.Reruns {
+		if x.OK != nil && *x.OK {
+			run.Proven++
+		}
+		if x.Kind == "manual" {
+			run.Manual++
+		}
+	}
+	_ = r.Store.TaskPR(run.Task, rec.PRURL, rec.Tier)
+	_ = r.Store.TaskStatus(run.Task, "in_review", "")
+	_ = r.Store.Event(r.actor(), "task", run.Task, "run-gate-pass", map[string]any{"head": rec.Head, "round": run.Round})
+	_ = r.Log.Emit("review.findings", run, Event{Session: sid, Role: "review", Data: map[string]any{"count": len(rec.Findings),
+		"fixed": fixed, "findings": rec.Findings}})
+	_ = r.Log.Emit("gate.passed", run, Event{Session: sid, Role: "task", Data: map[string]any{"head": rec.Head,
+		"round": run.Round, "reruns": rec.Reruns, "tier": rec.Tier}})
 }
 
 // SessionHook records a new session id (/clear, resume) so every session's spend maps to its task.

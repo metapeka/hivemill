@@ -267,7 +267,7 @@ func (r *Runner) StartJudge(run *Run) error {
 		return fmt.Errorf("git diff on %s: exit %d: %s", run.Machine, rc, firstLine(errs))
 	}
 	risky, _ := Risk(r.Env.Home, t, strings.Fields(names))
-	model, effort, err := r.ModelFor(risky || run.Tier == "T3")
+	model, effort, err := r.ModelForRuntime(risky || run.Tier == "T3", r.runtimeFor("task-judge"))
 	if err != nil {
 		return err
 	}
@@ -276,7 +276,7 @@ func (r *Runner) StartJudge(run *Run) error {
 	kick := fmt.Sprintf("You are `%s`, the factory task-judge. Judge %s (%s). Read the judge packet %s in your cwd, then answer "+
 		"with the verdict JSON block.", name, run.Task, run.PRURL, rel)
 	_, err = r.StartSession(run, Launch{Role: "task-judge", Name: name, Cwd: run.Worktree, Model: model, Effort: effort,
-		PromptFile: filepath.Join(r.Env.Home, "roles", "hivemill", "task-judge.md"), Kickoff: kick,
+		PromptFile: filepath.Join(r.Env.Home, "roles", "hivemill", "task-judge.md"), Kickoff: kick, Base: run.Base,
 		Machine: at.machine}) // the judge stays here, except for a worktree that is only on a clone-mode machine
 	if err == nil {
 		r.recordPrompt(run, "judge", "judge", packet) // the judge reads it from the file the kickoff names
@@ -351,10 +351,7 @@ func (r *Runner) JudgeHook(in io.Reader, out io.Writer) error {
 			said = transcriptText(bytes.NewReader(b))
 		}
 	}
-	v, perr := ParseVerdict(said)
-	if perr == nil && v.Verdict == VerdictMerge {
-		perr = r.mergeChangeCheck(run, v)
-	}
+	v, perr := r.verdictOf(run, said)
 	if perr != nil {
 		run.JudgeBlocks++
 		if run.JudgeBlocks < 2 {
@@ -365,6 +362,32 @@ func (r *Runner) JudgeHook(in io.Reader, out io.Writer) error {
 			Changes: []Change{}}
 	}
 	return r.RecordVerdict(run, v, h.SessionID, r.Env.Actor)
+}
+
+// verdictOf parses the judge's final message and holds a MERGE to its change list.
+func (r *Runner) verdictOf(run *Run, said string) (*Verdict, error) {
+	v, perr := ParseVerdict(said)
+	if perr == nil && v.Verdict == VerdictMerge {
+		perr = r.mergeChangeCheck(run, v)
+	}
+	return v, perr
+}
+
+// recordJudgeText is JudgeHook for a session without a Stop hook (dsh): one verdict from its final message, a
+// malformed one refused once and then counted as REJECT, the same rule the hook applies.
+func (r *Runner) recordJudgeText(run *Run, said, sid, name string) error {
+	v, perr := r.verdictOf(run, said)
+	if perr != nil {
+		run.JudgeBlocks++
+		if run.JudgeBlocks < 2 {
+			_ = r.Log.Emit("judge.invalid", run, Event{Session: sid, Role: "judge", Data: map[string]any{"why": perr.Error()}})
+			r.resumeDsh(run, "Your stop was refused: "+perr.Error()+". End with one fenced JSON block: "+verdictShape)
+			return nil
+		}
+		v = &Verdict{Verdict: VerdictReject, Reasons: []string{"judge gave no valid verdict (" + perr.Error() + ")"}, Invalid: true,
+			Changes: []Change{}}
+	}
+	return r.RecordVerdict(run, v, sid, name)
 }
 
 // mergeChangeCheck holds a MERGE to its change list. overruleMerge decides about changes mapped to no criterion at

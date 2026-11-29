@@ -173,6 +173,39 @@ hivemill config projects www         # only now does a plain pass dispatch from 
 - **Tier rules.** The gate's tier and the merge decision use, first found: the project's rules file (`hivemill project profile ID --tier-rules /abs/file`), the home's `ci/tier_rules.json`, the built-in copy of the repo's `ci/tier_rules.json`. `hivemill project profile ID --sensitive GLOB...` replaces `sensitive_paths` for that project (`--clear` drops both). A file that exists but does not load leaves the tier undecided (the owner merges), never a silent fallback. The session model (`Risk`) still reads the home's file only.
 - `hivemill config model|risk_model` refuses anything but a `claude-*` id, and every Fable model.
 
+## Agent runtimes in the runner (dsh)
+
+The runner runs its task and judge sessions on Claude Code by default. `agent_runtimes` in the `hm_config` table picks
+another runtime per role: the runner maps its `task` role to `coder` and `task-judge` to `judge`, so
+`hivemill config agent_runtimes coder=dsh,judge=dsh` (or `*=dsh`) switches both. The key is written straight into
+`hm_config`, because `hivemill config` refuses keys it does not list.
+
+A dsh session is one headless process, not a herdr terminal, so four parts of the Claude flow change and nothing else:
+
+- **Launch.** `agentruntime.PlanSpawn("dsh", …)` builds the argv (`dsh --profile <model>-<effort> --json
+  --permission-mode … --approval-policy never '<role prompt + kickoff>'`) and `agentruntime.LaunchSubprocess` starts it in
+  its own process group. There is no `hc`, no TUI, no `waitReady` and no `hc send`; the kickoff is in the argv. The
+  process id, exit code and log path are kept in `<home>/state/hivemill/dsh/<name>.json`, the NDJSON in
+  `<home>/logs/<name>.dsh.log`.
+- **Gate.** dsh has no Stop hook. When the process exits, the next pass runs the same `Gate` the hook runs, and a block
+  becomes a new process with the same dsh session id (`--session-id <id from the first NDJSON line>`) carrying the
+  problem list, at most `3 × gate_max_blocks` blocks. A pass moves the run to `gated` exactly as a hook pass does.
+- **Review record.** Claude Code's proof that `/code-review` ran is a `forked-skill.json` under `~/.claude/projects`.
+  dsh has no such record, so the gate accepts `.hivemill/review.json` (`{"head": "<git rev-parse HEAD>", "reviewed":
+  true}`) for a dsh run only; every other gate check is unchanged. The role prompt is told this in a runtime note
+  appended to the kickoff.
+- **Judge.** The judge runs on dsh too (`--permission-mode read-only`). Its verdict is parsed from `final.text` of the
+  NDJSON by the same `ParseVerdict` and `mergeChangeCheck` the hook uses, and written as a `verdicts` row.
+
+Environment the runner needs for dsh: `DSH_BIN` (or `dsh` on `PATH`), `DSH_HOME` (profiles), and the provider key the
+profile names (`CLINE_API_KEY` for Cline). The key is read from the launching environment and is not written into the
+profile. The runner binary itself must be reachable from the session: a dsh workspace-write sandbox does not see paths
+outside the clone and `<home>`, so keep `hivemill` in `<home>/bin` (the session PATH starts there).
+
+Known limits, not yet built: token and dollar accounting still reads Claude transcripts, so a dsh run reports $0.00 and
+`session.ended` carries zeros; events still say `harness: claude-code`; there is no live pane to watch, only the log and
+`hivemill run status`; and the planner path is untested on dsh.
+
 ## Running unattended
 
 The runner needs no open client. The owner's laptop can be closed, and the runner survives a reboot.

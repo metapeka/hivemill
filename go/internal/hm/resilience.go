@@ -61,7 +61,7 @@ func (r *Runner) reconcile(run *Run, list []Terminal, listed bool) bool {
 	// a session on a worker that hc lists as disconnected is not lost: hc keeps it and lists it again on reconnect. The
 	// judge runs on the local core, except for a clone-mode run
 	down := run.Machine != "" && (name == run.Agent || run.cloned()) && machineDown(r.Tools, run.Machine)
-	if name != "" && listed && !down && !alive(list, true, name) {
+	if name != "" && run.Runtime != "dsh" && listed && !down && !alive(list, true, name) {
 		if run.Resumes >= cfgInt(r.Store, "resume_max") {
 			r.fail(run, fmt.Sprintf("session lost: %s is gone after %d resumes", name, run.Resumes))
 			fixed = append(fixed, "session lost, run failed")

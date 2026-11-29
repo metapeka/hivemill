@@ -151,3 +151,30 @@ Cursor CLI resolves the project to the git top level and loads `.cursor/hooks.js
 - `policy_workspace()` raises `ValueError` naming `XDG_STATE_HOME` when that dir would sit inside `FACTORY_HOME` or any git work tree. `assert_policy_target_allowed()` refuses any target inside a git work tree or `FACTORY_HOME`.
 - `cursor_hooks_ok()` (the flagless gate) is false for a workspace nested under a `.git` holder, so a pane still on the old `run/cursor/*` path is reported as flagless.
 - Each Cursor pane gets `FACTORY_CURSOR_HOOK_LOG=<workspace>/hook-events.jsonl`. The adapter appends one line `{ts, agent, role, event, decision}` per hook call (no command text). Write errors never change the decision or exit code. An empty log for a live pane means Cursor did not run the hooks.
+
+## DeepSeek Harness (dsh)
+
+`agent_runtimes` accepts `dsh` beside `claude` and `cursor`: `coder=dsh`, `judge=dsh`, `*=dsh`. The runtime is planned by
+`agentruntime.PlanSpawn("dsh", ctx)` (`go/internal/agentruntime/agentruntime.go`, `planDsh`) and started by
+`agentruntime.LaunchSubprocess`; there is no second dsh argv builder.
+
+dsh is not a terminal agent. What differs from Claude Code:
+
+| | Claude Code | dsh |
+|---|---|---|
+| Process | interactive TUI in a herdr pane (`hc run`) | one headless process, no pane, no `waitReady` |
+| First message | `hc send` into the TUI | the task is the last argv element (`dsh --profile … '<task>'`) |
+| Stop hooks | `hivemill gate hook`, `hivemill judge hook` | none: the runner runs the gate after the process exits and reads the judge's verdict from its final NDJSON |
+| Review record | Claude Code's `agent-*.forked-skill.json` with `skillName: code-review` | `.hivemill/review.json` written by the session (`{"head": "<sha>", "reviewed": true}`) |
+| Session id | `--session-id <uuid>` on the first start; `--resume` later | `--session-id` is resume-only: the first run gets no id, resume passes the id from the first NDJSON line |
+| Model | `--model claude-…` | a generated profile per model+effort (`dshharness.EnsureProfile`), because headless dsh has no `--model` flag |
+| Credentials | Claude login | the provider key named by the profile (`CLINE_API_KEY` for Cline) in the launching environment; never in a profile file |
+| Tokens and cost | Claude transcripts | NDJSON `usage` at `step_end`/`turn_end` (not yet read by `web/tokens.py`, so `hivemill report` shows $0.00) |
+| Guard | worker-guard hooks | no hooks: the dsh sandbox (`--permission-mode workspace-write|read-only`, `--approval-policy never`) is the boundary |
+
+The read-only roles (`judge`, `reviewer`, `evaluator` in dsh terms) run with `--permission-mode read-only`. The
+skilleval evaluator stays on Claude.
+
+Output is NDJSON, one object per line: `session` (id, cwd), `status` (turns, steps, `usage`), `thinking`, `text`,
+`tool_call`, `tool_result`, `final` (`text`, `reason.kind`). A run that ends with `reason.kind: completed` wrote its
+answer to `final.text`; any other kind is an error whose message is in `reason.error.message`.
