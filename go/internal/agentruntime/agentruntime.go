@@ -363,7 +363,7 @@ func planDsh(ctx SpawnContext) (SpawnPlan, error) {
 		profile = dshharness.ProfileName(model, effort)
 		id, keyEnv, api, base := dshharness.ProviderOptsFromEnv()
 		if err := dshharness.EnsureProfile(dshharness.ProfileOpts{
-			Home: dshharness.Home(), Profile: profile, ProviderID: id, APIKeyEnv: keyEnv,
+			Home: dshharness.Home(), Profile: profile, ProviderID: id, KeyEnvVar: keyEnv,
 			API: api, BaseURL: base, Model: model, Effort: effort,
 		}); err != nil {
 			return SpawnPlan{}, err

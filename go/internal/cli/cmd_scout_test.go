@@ -257,7 +257,7 @@ func TestCursorPilotStatus(t *testing.T) {
 		}
 	}
 	r.sql("UPDATE config SET value='pm=bogus' WHERE key='agent_runtimes'")
-	if _, out, _ := r.run("", "cursor-pilot", "status"); !strings.Contains(out, "resolved = {'<error>': \"unknown runtime 'bogus'; known: claude, cursor\"}\n") {
+	if _, out, _ := r.run("", "cursor-pilot", "status"); !strings.Contains(out, "resolved = {'<error>': \"unknown runtime 'bogus'; known: claude, cursor, dsh\"}\n") {
 		t.Errorf("error form:\n%s", out)
 	}
 	pm := newP4cRig(t, "pm-1", "pm")
