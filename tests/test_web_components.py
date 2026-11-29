@@ -145,6 +145,9 @@ class TestComponents(unittest.TestCase):
         self.assertIn("org-cursor", str(cur[1]))   # a cursor runtime agent without org/prefix is in the cursor org
         self.assertNotIn("org-claude", str(cur[1]))
         self.assertNotIn('class="rt ', str(cur[1]))
+        dsh = wc.agent_row({"name": "pm-d", "role": "pm", "status": "live", "runtime": "dsh"}, NOW)
+        self.assertIn("org-claude", str(dsh[1]))   # dsh is a runtime, not an org: the default org stays
+        self.assertIn("rt-dsh", str(dsh[1]))
 
     def test_href_and_ago_helpers(self):
         self.assertEqual(wc.href("/tasks", {"status": "done", "goal": None, "sort": ""}), "/tasks?status=done")

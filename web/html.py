@@ -24,7 +24,7 @@ CLASSES = frozenset({
     "dt", "dt-wrap", "grp", "grp-n", "sortlink", "c-st", "c-id", "c-title", "c-who", "c-age", "chips", "chip", "chip--zero", "chip-n",
     "facet", "facet-label", "seg-links", "seg-links--scroll", "disc", "disc--i", "disc-n", "sect", "sect-n", "sect-box", "emptybox", "summary", "summary-line",
     "summary-line--warn", "lrow", "lrow-id", "lrow-meta", "feed", "feed-row", "feed-title", "feed-goal", "feed-sha", "feed-when",
-    "agent-who", "agent-role", "agent-task", "rt", "rt-claude", "rt-cursor",
+    "agent-who", "agent-role", "agent-task", "rt", "rt-claude", "rt-cursor", "rt-dsh",
     "org", "org-dot", "orgseg", "lanes", "lane", "lane-head", "lane-title", "lane-health", "lane-hq",
     "lane-stats", "lane-stat", "lane-n", "lane-l", "orgrow", "org-note",
     "ov", "ov-sect", "ov-trend", "ov-bounce", "sect-head", "sect-link", "more-link", "lrow-list", "needs", "nkind", "nsub", "nid", "nage",

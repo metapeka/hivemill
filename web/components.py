@@ -197,9 +197,9 @@ AGENT_COLS = (
 
 
 def runtime_badge(runtime):
-    """Small Claude/Cursor chip. Missing/unknown → Claude (factory default); does not invent other kinds."""
+    """Small Claude/Cursor/dsh chip. Missing/unknown → Claude (factory default); does not invent other kinds."""
     rt = (runtime or "claude").strip().lower()
-    if rt not in ("claude", "cursor"):
+    if rt not in ("claude", "cursor", "dsh"):
         rt = "claude"
     return el("span", rt, class_=f"rt rt-{rt}", title=f"Agent runtime: {rt}")
 
@@ -211,7 +211,7 @@ def org_badge(org, runtime=None):
     lab = _orgs.label(o)
     chip = el("span", lab, class_=f"org org-{o}", title=f"{lab} org")
     rt = (runtime or "").strip().lower()
-    if rt in ("claude", "cursor") and rt != org_runtime(o):
+    if rt in ("claude", "cursor", "dsh") and rt != org_runtime(o):
         return Safe(f"{chip} {runtime_badge(rt)}")
     return chip
 
@@ -222,7 +222,7 @@ def org_of(a):
     if o in _orgs.ORGS:
         return o
     rt = a.get("runtime")
-    return agent_org(None, a.get("name"), rt if rt in ("claude", "cursor") else None)
+    return agent_org(None, a.get("name"), rt if rt in ("claude", "cursor", "dsh") else None)
 
 
 def org_href(path, params, org):

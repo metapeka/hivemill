@@ -544,6 +544,7 @@ th[aria-sort=descending] .sortlink::after { content: " \2193"; }
       border: 1px solid var(--border); color: var(--text-2); vertical-align: middle; text-transform: lowercase; }
 .rt-claude { background: var(--fill); }
 .rt-cursor { background: var(--fill); border-color: var(--text-3); color: var(--text-1); }
+.rt-dsh { background: var(--fill); border-color: var(--text-3); color: var(--text-1); }
 
 /* orgs (G-028): one colour per org, chip + dot + filter + overview lanes */
 .org { display: inline-block; font: 600 11px/16px var(--font); padding: 0 6px; border-radius: 4px; vertical-align: middle;

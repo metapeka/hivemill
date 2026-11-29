@@ -279,25 +279,25 @@ def goal_teams(con):
 
 
 def _spawn_runtime(spawn_args):
-    """The runtime spawn_args names explicitly (claude|cursor), else None. Never returns kickoff text."""
+    """The runtime spawn_args names explicitly (claude|cursor|dsh), else None. Never returns kickoff text."""
     if not spawn_args:
         return None
     try:
         rt = (json.loads(spawn_args) or {}).get("runtime")
     except (TypeError, ValueError, AttributeError):
         return None
-    return rt if rt in ("claude", "cursor") else None
+    return rt if rt in ("claude", "cursor", "dsh") else None
 
 
 def agent_runtime_of(spawn_args):
-    """claude|cursor (default claude). Reads only spawn_args.runtime — never returns kickoff text."""
+    """claude|cursor|dsh (default claude). Reads only spawn_args.runtime — never returns kickoff text."""
     return _spawn_runtime(spawn_args) or "claude"
 
 
 def agents(con, include_ended=False, now=None):
     """Agents with age_s (live/queued: since started/queued_at until now; ended: started -> ended).
 
-    Includes `runtime` (claude|cursor) derived from spawn_args.runtime (spawn_args itself is never returned) and
+    Includes `runtime` (claude|cursor|dsh) derived from spawn_args.runtime (spawn_args itself is never returned) and
     `org` (agent_org: agents.org, name prefix, explicit runtime, goal org, default).
     """
     want = ["name", "role", "goal_id", "team_id", "task_id", "status", "model", "pane_id", "started", "ended",

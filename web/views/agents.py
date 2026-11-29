@@ -33,7 +33,7 @@ BLOCKED = "blocked"
 _STATUS_ORDER = ("live", "starting", "queued", "stopped", "exited", "done", "lost", "cancelled")   # display order only
 ROLES = ("boss", "director", "lead", "pm", "coder", "qa", "reviewer", "judge", "cleaner", "staff-engineer", "researcher", "scout", "retro",
          "evaluator")   # mirrors bin/factory ROLES (web/ never imports it)
-RUNTIMES = ("claude", "cursor")  # factory default is Claude; Cursor via agent_runtimes
+RUNTIMES = ("claude", "cursor", "dsh")  # factory default is Claude; Cursor and dsh via agent_runtimes
 _GOAL_RE = re.compile(r"^G-\d+$")
 MATCH_MAX = 200
 # status chips: label -> the raw statuses it covers (Ended merges exited and stopped); the first four always show

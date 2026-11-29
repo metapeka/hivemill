@@ -124,10 +124,14 @@ class TestRuntimeFilter(FilterBase):
         super().setUp()
         self.w.execute("UPDATE agents SET spawn_args=? WHERE name='coder-2'", ('{"runtime":"cursor","kickoff":"k"}',))
         self.w.execute("UPDATE agents SET spawn_args=? WHERE name='lead-g2'", ('{"runtime":"cursor"}',))
+        self.w.execute("INSERT INTO agents(name,role,goal_id,team_id,status,spawn_args,started) "
+                       "VALUES('dsh-coder','coder','G-1','t-a','live',?,?)",
+                       ('{"runtime":"dsh","kickoff":"k"}', "2026-10-24T09:00:00+00:00"))
 
-    def test_parse_filters_keeps_cursor_and_drops_unknown(self):
+    def test_parse_filters_keeps_cursor_dsh_and_drops_unknown(self):
         self.assertEqual(agents.parse_filters({"runtime": "cursor"}), {"runtime": ["cursor"]})
-        self.assertEqual(agents.parse_filters({"runtime": "cursor,bogus"}), {"runtime": ["cursor"]})
+        self.assertEqual(agents.parse_filters({"runtime": "dsh"}), {"runtime": ["dsh"]})
+        self.assertEqual(agents.parse_filters({"runtime": "cursor,dsh,bogus"}), {"runtime": ["cursor", "dsh"]})
         self.assertEqual(agents.parse_filters({"runtime": "bogus"}), {})
 
     def test_runtime_cursor_keeps_only_cursor_agents(self):
@@ -138,6 +142,20 @@ class TestRuntimeFilter(FilterBase):
         self.assertNotIn("coder-2", got)
         self.assertNotIn("lead-g2", got)
         self.assertIn("lead-a", got)
+
+    def test_runtime_dsh_keeps_only_dsh_agents(self):
+        self.assertEqual(self.names(runtime="dsh"), {"dsh-coder"})
+
+    def test_runtime_claude_excludes_dsh(self):
+        self.assertNotIn("dsh-coder", self.names(runtime="claude"))
+
+    def test_runtime_dsh_facet_and_badge(self):
+        d, html = self.page(agents, query={"runtime": "dsh"})
+        self.assertEqual({a["name"] for a in d["matches"]}, {"dsh-coder"})
+        self.assertEqual({a["runtime"] for a in d["matches"]}, {"dsh"})
+        self.assertEqual(d["runtimes"]["dsh"], 1)
+        self.assertIn("Showing: runtime=dsh", html)
+        self.assertIn("rt-dsh", html)
 
     def test_runtime_composes_with_role_and_view_renders_only_cursor(self):
         self.assertEqual(self.names(runtime="cursor", role="coder"), {"coder-2"})
