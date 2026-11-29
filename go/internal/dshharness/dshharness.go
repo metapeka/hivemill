@@ -191,6 +191,9 @@ func profilePatch(o ProfileOpts) string {
 	b.WriteString("        apiKeyEnv: " + o.APIKeyEnv + "\n")
 	b.WriteString("        api: " + o.API + "\n")
 	b.WriteString("        baseURL: \"" + o.BaseURL + "\"\n")
+	// Cline (and other Cline-compatible gateways) nest a non-streaming completion under "data"
+	// unless this header asks for the plain OpenAI shape.
+	b.WriteString("        headers:\n          X-Response-Format: openai\n")
 	b.WriteString("        models:\n          - id: " + o.Model + "\n")
 	b.WriteString("            reasoningEfforts:\n              off:\n              low: low\n              medium: medium\n              high: high\n")
 	b.WriteString("            compat:\n              supportsReasoningEffort: true\n\n")

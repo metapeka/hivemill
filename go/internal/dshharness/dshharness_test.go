@@ -74,7 +74,7 @@ func TestEnsureProfile(t *testing.T) {
 	}
 	for _, want := range []string{model, "reasoningEffort: high", "apiKeyEnv: CLINE_API_KEY",
 		"api: openai-completions", "https://api.cline.bot/api/v1",
-		"reasoningEfforts:", "supportsReasoningEffort: true"} {
+		"reasoningEfforts:", "supportsReasoningEffort: true", "X-Response-Format: openai"} {
 		if !strings.Contains(string(patch), want) {
 			t.Errorf("patch lacks %q:\n%s", want, patch)
 		}

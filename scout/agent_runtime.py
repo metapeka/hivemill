@@ -334,6 +334,9 @@ def ensure_dsh_profile(home: str, profile: str, model: str, effort: str = "") ->
         f"        apiKeyEnv: {opts['api_key_env']}",
         f"        api: {opts['api']}",
         f'        baseURL: "{opts["base_url"]}"',
+        # Cline nests a non-streaming completion under "data" unless this header asks for the OpenAI shape.
+        "        headers:",
+        "          X-Response-Format: openai",
         "        models:",
         f"          - id: {model}",
         "            reasoningEfforts:",
