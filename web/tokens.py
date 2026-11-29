@@ -383,6 +383,63 @@ class TokenIndex:
         self._thread.start()
 
 
+def _dsh_usage(d, into):
+    """Add one dsh usage object ({inputTokens, outputTokens, cacheReadTokens}) to `into`.
+
+    False when the object cannot be split: a total-only line hides how much of it is cache read, and cache read must
+    never reach the tally (tally_tokens counts input + output + cache write only). dsh always sends the explicit
+    counters, so a line that lacks both is a shape this code does not guess at.
+    """
+    if not isinstance(d, dict) or ("inputTokens" not in d and "outputTokens" not in d):
+        return False
+    into["input"] += _int(d.get("inputTokens"))
+    into["output"] += _int(d.get("outputTokens"))
+    into["cache_read"] += _int(d.get("cacheReadTokens"))
+    into["requests"] += 1
+    return True
+
+
+def dsh_session_usage(log_path):
+    """{"input", "output", "cache_read", "requests"} of one dsh run, from its NDJSON log (`dsh --json` → run/<name>.dsh.log).
+
+    None when the log cannot be read or holds no usage line that can be split (same NULL-is-unknown rule as
+    session_tokens_known). Only usage counters are read out of a line; prompts, tool input and message text are not.
+    """
+    if not log_path:
+        return None
+    total = {"input": 0, "output": 0, "cache_read": 0, "requests": 0}
+    seen_usage = False
+    try:
+        with open(log_path, "rb") as f:
+            for raw in f:
+                if b'"usage"' not in raw:
+                    continue
+                try:
+                    o = json.loads(raw)
+                except ValueError:
+                    continue                # a line cut by the running process
+                if not isinstance(o, dict):
+                    continue
+                if o.get("type") == "status" and isinstance(o.get("usage"), dict):
+                    seen_usage = _dsh_usage(o["usage"], total) or seen_usage
+                elif o.get("type") == "assistant/message":
+                    data = o.get("data")
+                    if isinstance(data, dict):
+                        seen_usage = _dsh_usage(data.get("usage"), total) or seen_usage
+    except OSError:
+        return None
+    return total if seen_usage else None
+
+
+def dsh_session_tokens(log_path):
+    """input + output tokens of one dsh run — the tally's own definition (tally_tokens leaves cache_read out).
+
+    None when the log is unreadable or has no split usage line; 0 means a read log that shows no tokens used.
+    """
+    u = dsh_session_usage(log_path)
+    return None if u is None else u["input"] + u["output"]
+
+
 def session_tokens(session, root=None):
     """input + output + cache creation tokens of one session (subagent logs included), from its JSONL; 0 if none.
     Cache reads are not counted. Re-reads the session's files on every call (no index kept between calls)."""

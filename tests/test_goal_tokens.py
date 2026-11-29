@@ -288,5 +288,54 @@ class Limit(TallyCase):
         self.assertEqual(p.returncode, 2, p.stderr)
 
 
+class DshTallyTests(AlertCase):
+    """A dsh agent has no ~/.claude/projects log; its tokens come from the spawn_args log of the headless run."""
+
+    def setUp(self):
+        super().setUp()
+        self.con.execute("INSERT INTO goals(id,title,status,created,updated,org) VALUES('G-7','d','active','t','t','claude')")
+        self.con.execute("INSERT OR REPLACE INTO config(key,value) VALUES('goal_token_tally_s','600')")
+        self.logs = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.logs, True)
+
+    def agent(self, name, goal, log_path):
+        self.con.execute(
+            "INSERT INTO agents(name,role,status,goal_id,task_id,session_id,started,spawn_args) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (name, "coder", "live", goal, "T-1", f"session-{name}", "2026-11-05T09:00:00+00:00",
+             json.dumps({"runtime": "dsh", "launch": "subprocess", "log": str(log_path)})),
+        )
+
+    def tick(self):
+        with mock.patch.dict(os.environ, dict(NOW)), \
+                mock.patch("web.tokens.TokenIndex", lambda: REAL_INDEX(self.logs / "projects")):
+            self.mod.goal_token_tally_tick(self.con)
+
+    def rows(self):
+        return {r["goal_id"]: dict(r) for r in self.con.execute("SELECT * FROM goal_token_tally")}
+
+    def test_dsh_usage_reaches_its_goal(self):
+        (self.logs / "projects").mkdir()
+        log = self.logs / "zz-dsh-coder.dsh.log"
+        log.write_text('{"type":"status","phase":"step_end","usage":'
+                       '{"inputTokens":100,"outputTokens":20,"totalTokens":6120,"cacheReadTokens":6000}}\n',
+                       encoding="utf-8")
+        self.agent("zz-dsh-coder", "G-7", log)
+        self.tick()
+        row = self.rows()["G-7"]
+        self.assertEqual((row["input"], row["output"], row["cache_read"]), (100, 20, 6000))
+        # the tally definition leaves cache_read out: 6120 total tokens must not become the tally number
+        self.assertEqual(self.mod.tally_tokens(row), 120)
+        self.assertIsNone(row["cost"], "dsh has no price split: cost must be n/a, not $0.00")
+
+    def test_unreadable_dsh_log_counts_nothing(self):
+        (self.logs / "projects").mkdir()
+        self.agent("zz-dsh-gone", "G-7", self.logs / "nope.dsh.log")
+        self.tick()
+        row = self.rows().get("G-7")
+        # no readable log means no row (or a zero one): never a made-up figure
+        self.assertTrue(row is None or row["input"] + row["output"] + row["cache_read"] == 0)
+
+
 if __name__ == "__main__":
     unittest.main()

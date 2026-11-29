@@ -10820,12 +10820,27 @@ def _idle_watchdog_db_marks(con):
     return out
 
 
+def _dsh_log_mtime(r):
+    """mtime of a dsh row's headless run log (spawn_args["log"], run/<name>.dsh.log); None when no log is recorded,
+    the path is unreadable, or the file is gone. This is the only progress signal a pane-less run leaves behind."""
+    p = _spawn_args_row(r).get("log")
+    if not p:
+        return None
+    try:
+        return Path(str(p)).stat().st_mtime
+    except OSError:
+        return None
+
+
 def idle_watchdog_progress(con, r, marks, cursor_tr=None):
     """{signal: epoch} of live worker row `r`'s progress: the run's start, a worktree change, a transcript write and its
     own DB write (an event, a sent message, reading mail). The watchdog's idle clock starts at the newest of these."""
     started = _ts(r["started"])
-    if _agent_runtime(r) == "cursor":
+    runtime = _agent_runtime(r)
+    if runtime == "cursor":
         transcript = cursor_tr[1] if cursor_tr else None
+    elif runtime == "dsh":
+        transcript = _dsh_log_mtime(r)
     else:
         transcript = _claude_transcript_mtime(r)
     sig = {"started": started.timestamp() if started else None, "worktree": _worktree_progress(r["cwd"]),
@@ -10867,8 +10882,9 @@ def _idle_watchdog_alert(con, r, mode, detail, why, orgs_to):
         return
     body = (f"{r['name']} ({r['role']}, runtime {_agent_runtime(r)}) on task {r['task_id']}: no progress for "
             f"{detail['idle_min']} min. Actions taken: {', '.join(detail['actions']) or 'none'}. {why} "
-            f"The watchdog does nothing more for this agent on this task attempt. Look at pane {r['pane_id']}, then "
-            f"stop and respawn it (factory stop {r['name']} --now) or reassign the task.")
+            f"The watchdog does nothing more for this agent on this task attempt. "
+            + (f"Look at pane {r['pane_id']}, then " if r["pane_id"] else "")
+            + f"stop and respawn it (factory stop {r['name']} --now) or reassign the task.")
     for o in orgs_to:
         send(con, "director", f"{r['name']}: idle {detail['idle_min']} min on {r['task_id']}", body, "alert",
              r["goal_id"], r["task_id"], sender="tick", org=o)
@@ -10918,8 +10934,10 @@ def idle_watchdog(con, agents):
     try:
         mode = cfg(con, "idle_watchdog")
         mode = mode if mode in IDLE_WATCHDOG_MODES else "shadow"
-        if mode == "off" or not agents:
+        if mode == "off":
             return
+        # An empty agent list is normal for a factory that runs dsh only: a headless run has no pane, and its progress
+        # comes from the log, not from the host. Claude and cursor rows still need their listing entry below.
         try:
             w = int(cfg(con, "idle_watchdog_min")) * 60
         except (TypeError, ValueError):
@@ -10941,13 +10959,27 @@ def idle_watchdog(con, agents):
             g = con.execute("SELECT status FROM goals WHERE id=?", (t["goal_id"],)).fetchone()
             if not g or g["status"] != "active":
                 continue
-            if _spawn_args_row(r).get("launch") == "subprocess":
+            if _spawn_args_row(r).get("launch") == "subprocess" and _agent_runtime(r) != "dsh":
                 continue  # no pane
             name, runtime = r["name"], _agent_runtime(r)
             key = f"{name}|{t['id']}|{t['attempts']}"
             st = _idle_watchdog_state(con, name, key, mode)
             if st["idle-watchdog-alert"]:
                 continue  # the terminal step was taken: no more automatic actions on this task attempt
+            if runtime == "dsh":
+                # A dsh agent is a headless one-shot process: no pane to type into and nothing to relaunch inside this
+                # attempt. Its only progress signal is the run log it appends to, so the watchdog alerts, never nudges.
+                sig = idle_watchdog_progress(con, r, marks)
+                idle_s = int(clock - max(sig.values())) if sig else 0
+                if idle_s >= w:
+                    _idle_watchdog_alert(
+                        con, r, mode,
+                        {"key": key, "task": t["id"], "runtime": runtime, "idle_min": idle_s // 60,
+                         "signals": sorted(sig), "actions": []},
+                        "Its headless run log (dsh) has not grown; there is no pane to nudge or relaunch. "
+                        "Stop and respawn it, or reassign the task.",
+                        (agent_org(con, name) or orgs.DEFAULT_ORG,))
+                continue
             unread = kickoff_unread(con, name)
             if unread and not st["idle-watchdog-relaunch"]:
                 continue  # a kickoff never accepted: T-1599's tick_cursor_kickoff owns that pane
@@ -16462,6 +16494,38 @@ class TallyDeadline(Exception):
     pass
 
 
+def _add_dsh_goal_tokens(con, tokens, by_goal):
+    """Fold dsh agents' tokens into `by_goal` in place (G-015 SC3 with the dsh runtime).
+
+    TokenIndex reads ~/.claude/projects only, so a dsh agent has no row there and its goal would stay at zero. A dsh
+    agent runs headless via launch_subprocess, and its NDJSON log path is spawn_args["log"] (run/<name>.dsh.log);
+    each agent row also names the goal. An unreadable log is skipped, never counted as zero. The counters are folded
+    as the log reports them: cache_read stays out of tally_tokens, as it does for every other runtime.
+    """
+    try:
+        rows = con.execute("SELECT name, goal_id, spawn_args FROM agents WHERE goal_id IS NOT NULL").fetchall()
+    except sqlite3.Error:
+        return
+    per_goal = {}
+    for r in rows:
+        sa = _spawn_args_row(r)
+        if sa.get("runtime") != "dsh":
+            continue
+        u = tokens.dsh_session_usage(sa.get("log"))
+        if not u or not (u["input"] or u["output"] or u["cache_read"]):
+            continue
+        g = per_goal.setdefault(r["goal_id"], {"input": 0, "output": 0, "cache_read": 0})
+        for k in g:
+            g[k] += u[k]
+    for gid, u in per_goal.items():
+        e = by_goal.setdefault(gid, {k: 0 for k in tokens.COUNTERS} | {"cost": 0.0, "cost_unknown": False, "priced": 0})
+        e["input"] += u["input"]
+        e["output"] += u["output"]
+        e["cache_read"] += u["cache_read"]
+        if not e["priced"]:
+            e["cost"] = None  # dsh gives no price split: n/a is honest, $0.00 is not
+
+
 def goal_token_tally_tick(con):
     """Tick hook (G-015 SC3, F-74): config goal_token_tally_s > 0 = seconds between passes. A pass drains one fresh TokenIndex
     (refresh() until a refresh reads 0 bytes, so no file is left half read), computes by_goal like web/tokens.py
@@ -16488,6 +16552,7 @@ def goal_token_tally_tick(con):
             if time.monotonic() >= deadline:
                 raise TallyDeadline(f"drain not finished in {GOAL_TOKEN_DEADLINE_S}s; table left as it was")
         by_goal = tokens.rollup(snap, tokens.attribute(snap, con))["by_goal"]
+        _add_dsh_goal_tokens(con, tokens, by_goal)
         by_goal.setdefault("unattributed", {k: 0 for k in tokens.COUNTERS} | {"cost": 0.0})
         at = digest_clock().isoformat(timespec="seconds")
         con.execute("BEGIN IMMEDIATE")
