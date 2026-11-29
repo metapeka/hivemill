@@ -614,6 +614,14 @@ func (a *Analyzer) protWrite(name string, rest []string, assigns []string) error
 				}
 			}
 		}
+	case name == "sqlite3":
+		for _, x := range args { // the DB path is positional; a SQL statement that names a protected path is a write too
+			if x != ":memory:" && !strings.HasPrefix(x, "-") {
+				if err := hitc(x); err != nil {
+					return err
+				}
+			}
+		}
 	case name == "tar" || name == "gtar" || name == "bsdtar":
 		targs := append([]string{}, args...)
 		old := len(targs) > 0 && reTarOld.MatchString(targs[0])

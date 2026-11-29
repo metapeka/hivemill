@@ -818,5 +818,30 @@ class LiveDbAndRun(ProtTreesCase):
         self.allowed(["echo x > /tmp/db/x", "echo x > /tmp/run/x"], cwds=("other",))
 
 
+class DatabaseClients(ProtTreesCase):
+    """A database client that can write a protected tree by path."""
+
+    def test_sqlite3_on_a_protected_db_is_blocked(self):
+        p = paths()
+        for cmd in (f"sqlite3 {p['live']}/db/factory.db 'drop table t'",
+                    f"sqlite3 {p['live']}/run/x.db 'create table t(x)'",
+                    f"sqlite3 -readonly {p['live']}/db/factory.db 'select 1'"):
+            for cwd in ("other", "live", "wt"):
+                r = run(cmd, cwd)
+                self.assertEqual(r.returncode, 2, f"{cmd!r} from {cwd}: expected a block, got {r.returncode}: {r.stderr}")
+
+    def test_sqlite3_relative_db_from_the_live_home_is_blocked(self):
+        self.assertEqual(run("sqlite3 db/factory.db 'drop table t'", "live").returncode, 2)
+
+    def test_sqlite3_outside_protected_trees_is_allowed(self):
+        p = paths()
+        for cmd in (f"sqlite3 {p['other']}/x.db 'create table t(x)'",
+                    f"sqlite3 {p['wt']}/x.db 'create table t(x)'",
+                    "sqlite3 :memory: 'create table t(x)'"):
+            for cwd in ("other", "wt"):
+                r = run(cmd, cwd)
+                self.assertEqual(r.returncode, 0, f"{cmd!r} from {cwd}: expected allow, got {r.returncode}: {r.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()

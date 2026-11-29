@@ -3085,6 +3085,10 @@ class Analyzer:
                 for v in opt_values(args, "", {"--target-dir"}) + [a.partition("=")[2] for a in args
                                                                    if long_opt(a.partition("=")[0], "--target-dir") and "=" in a]:
                     hit(v, anc=True)
+        elif name == "sqlite3":
+            for a in args:  # the DB path is positional; a SQL statement that names a protected path is a write too
+                if not a.startswith("-") and a != ":memory:":
+                    hit(a)
         elif name in ("tar", "gtar", "bsdtar"):
             targs = list(args)
             old = bool(targs) and re.fullmatch(r"[A-Za-z]+", targs[0]) is not None
