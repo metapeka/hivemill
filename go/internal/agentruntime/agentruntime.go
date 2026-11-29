@@ -4,6 +4,7 @@ package agentruntime
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -85,6 +86,8 @@ type SpawnContext struct {
 	Fresh                                       bool
 	Effort                                      []string
 	AppendPromptFile                            string
+	// RolePrompt is the text of AppendPromptFile already read by the caller; empty reads the file in planDsh.
+	RolePrompt string
 	SessionID                                   string
 	Evaluator                                   bool
 	Sandbox                                     bool // Cursor --sandbox enabled (not Claude nsbox)
@@ -339,8 +342,16 @@ func planDsh(ctx SpawnContext) (SpawnPlan, error) {
 		return SpawnPlan{}, errors.New("dsh runtime: dsh not on PATH; install @deepseek-ai/dsh or set DSH_BIN")
 	}
 	task := ctx.Kickoff
-	if p := cursorharness.PyStrip(ctx.PromptText); p != "" {
-		task = p + "\n\n" + ctx.Kickoff
+	rolePrompt := ctx.RolePrompt
+	if rolePrompt == "" && ctx.AppendPromptFile != "" {
+		if b, err := os.ReadFile(ctx.AppendPromptFile); err == nil {
+			rolePrompt = string(b)
+		}
+	}
+	if strings.TrimSpace(rolePrompt) == "" {
+		if p := cursorharness.PyStrip(ctx.PromptText); p != "" {
+			task = p + "\n\n" + ctx.Kickoff
+		}
 	}
 	// A provider-qualified model id ("cline-pass/deepseek-...") gets its own dsh profile, because the headless app
 	// has no --model flag: the model comes from the profile. Claude ids carry no "/" and keep the shipped profile.
@@ -360,9 +371,15 @@ func planDsh(ctx SpawnContext) (SpawnPlan, error) {
 	}
 	argv, err := dshharness.BuildHeadlessArgv(binary, dshharness.Args{
 		Task: task, Role: ctx.Role, Profile: profile, Resume: ctx.Resume, AddDirs: ctx.AddDirs,
+		RolePrompt: rolePrompt, Hooks: dshRoleHooks(ctx),
 	})
 	if err != nil {
 		return SpawnPlan{}, err
+	}
+	if patch, err := dshharness.WriteHooksPatch(filepath.Join(ctx.Home, "run"), ctx.Role, dshRoleHooks(ctx)); err != nil {
+		return SpawnPlan{}, err
+	} else if patch != "" {
+		argv = insertPatch(argv, patch)
 	}
 	sid := ctx.Resume
 	if sid == "" {
@@ -384,6 +401,45 @@ func planDsh(ctx SpawnContext) (SpawnPlan, error) {
 	}
 	return SpawnPlan{Runtime: "dsh", Argv: argv, Launch: "subprocess", Binary: binary, Notes: notes,
 		SessionID: sid, Workspace: absResolve(ctx.Cwd)}, nil
+}
+
+// dshRoleHooks is the `hooks` key of a rendered role settings file ("" or unreadable file = no hooks).
+//
+// dsh has no --settings: the worker-guard PreToolUse hooks reach it only through the dsh-hooks-claude-code
+// bridge, so planDsh passes this key to WriteHooksPatch and mounts the result with --patch.
+func dshRoleHooks(ctx SpawnContext) map[string]any {
+	if ctx.SettingsPath == "" {
+		return nil
+	}
+	b, err := os.ReadFile(ctx.SettingsPath)
+	if err != nil {
+		return nil
+	}
+	var s struct {
+		Hooks map[string]any `json:"hooks"`
+	}
+	if json.Unmarshal(b, &s) != nil {
+		return nil
+	}
+	return s.Hooks
+}
+
+// insertPatch puts "--patch <path>" right after the binary, BEFORE --profile: --patch is a launcher flag, and after
+// --profile dsh passes it to the app, which fails with "unknown option '--patch'".
+func insertPatch(argv []string, patch string) []string {
+	out := make([]string, 0, len(argv)+2)
+	placed := false
+	for i, a := range argv {
+		if !placed && i == 1 {
+			out = append(out, "--patch", patch)
+			placed = true
+		}
+		out = append(out, a)
+	}
+	if !placed {
+		out = append(out, "--patch", patch)
+	}
+	return out
 }
 
 func contains(s []string, x string) bool {

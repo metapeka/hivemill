@@ -35,6 +35,29 @@ func TestBuildHeadlessArgvResumeAndReadOnly(t *testing.T) {
 	}
 }
 
+func TestBuildHeadlessArgvRolePrompt(t *testing.T) {
+	argv, err := BuildHeadlessArgv("dsh", Args{Task: "do the task", Role: "coder", RolePrompt: "# Role: coder\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"dsh", "--profile", "headless", "--json",
+		"--permission-mode", "workspace-write", "--approval-policy", "never",
+		"# Role: coder" + RolePromptSeparator + "do the task"}
+	if !reflect.DeepEqual(argv, want) {
+		t.Fatalf("argv %v want %v", argv, want)
+	}
+}
+
+func TestBuildHeadlessArgvEmptyRolePromptKeepsTask(t *testing.T) {
+	argv, err := BuildHeadlessArgv("dsh", Args{Task: "do the task", Role: "coder", RolePrompt: "  "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := argv[len(argv)-1]; got != "do the task" {
+		t.Fatalf("task %q want %q", got, "do the task")
+	}
+}
+
 func TestBuildHeadlessArgvRejectsEmptyTask(t *testing.T) {
 	if _, err := BuildHeadlessArgv("dsh", Args{Task: "  ", Role: "coder"}); err == nil {
 		t.Fatal("want error for empty task")

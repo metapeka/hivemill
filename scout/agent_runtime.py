@@ -36,6 +36,10 @@ DSH_ROLES = frozenset({
 # Roles that run with the read-only preset: they inspect the tree and must never edit it.
 DSH_READ_ONLY_ROLES = frozenset({"judge", "reviewer", "evaluator"})
 
+# dsh has no --append-system-prompt-file, so the role prompt text is prepended to the task. The separator is the
+# same marker the claude prompt goldens use (tests/test_cursor_workspace.py GOLDEN_SPLIT).
+DSH_ROLE_PROMPT_SEPARATOR = "\n----- role prompt (run/<name>.prompt.md) -----\n"
+
 ALLOWED = {
     "claude": frozenset(),
     "cursor": ch.CURSOR_ROLES,
@@ -258,6 +262,31 @@ def dsh_permission_mode(role: str) -> str:
     return "read-only" if role in DSH_READ_ONLY_ROLES else "workspace-write"
 
 
+# omp takes --model directly, but the factory's ids are Claude ids and the working provider here is cline-pass.
+# Family mapping keeps the owner's model_<role> config meaningful; an id that is not Claude is passed through as is,
+# so `factory config model_coder deepseek-v4-pro` routes one role without touching this table.
+OMP_MODEL_BY_FAMILY = {
+    "opus": "deepseek-v4-pro",
+    "sonnet": "deepseek-v4.1-flash-1017",
+    "haiku": "glm-5.3-flash",
+}
+OMP_DEFAULT_MODEL = "deepseek-v4.1-flash-1017"
+
+
+def omp_model(model: str) -> str:
+    """omp --model id for a factory model id: Claude ids map by family, anything else passes through."""
+    m = (model or "").strip()
+    if not m:
+        return OMP_DEFAULT_MODEL
+    low = m.lower()
+    if not low.startswith("claude-"):
+        return m  # an explicit omp model id (e.g. from `factory config model_<role>`)
+    for family, target in OMP_MODEL_BY_FAMILY.items():
+        if family in low:
+            return target
+    return OMP_DEFAULT_MODEL
+
+
 # One provider, one model per profile: the headless app has no --model flag, so the model comes from the profile.
 DSH_PROVIDER_DEFAULTS = {
     "id": "cline",
@@ -357,6 +386,88 @@ def ensure_dsh_profile(home: str, profile: str, model: str, effort: str = "") ->
     (d / "cordis.patch.yml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# The role settings call the worker-guard shim with Claude Code names. dsh sends lower-case tool names, so the
+# generated hooks.json routes the payload through roles/hooks/dsh-guard-adapter.py, which renames the tool and
+# hands the same payload to the unchanged guard. The path is taken from the command, so it follows the live home.
+_DSH_GUARD_CMD = re.compile(r"(?:sh|python3)\s+(\S*/roles/hooks/)worker-guard(?:\.py)?")
+
+
+def _dsh_hooks(hooks):
+    """Copy of a role's `hooks` with dsh tool names and the dsh guard adapter.
+
+    The bridge compares Claude literal matchers exactly (matcher.ts: pattern.split('|').includes(query)) and dsh
+    names its tools lower-case (bash, edit, write, read, grep). An untranslated `Bash` never selects `bash`, so
+    the guard would be mounted and never called. worker-guard itself returns 0 for any tool_name but "Bash", hence
+    the adapter in every command. Non-tool events keep their matcher (SessionStart matches a source).
+    """
+    if not isinstance(hooks, dict):
+        return hooks
+    out = {}
+    for event, groups in hooks.items():
+        if event not in ("PreToolUse", "PostToolUse") or not isinstance(groups, list):
+            out[event] = groups
+            continue
+        copied = []
+        for g in groups:
+            if not isinstance(g, dict):
+                copied.append(g)
+                continue
+            g = dict(g)
+            if isinstance(g.get("matcher"), str):
+                g["matcher"] = "|".join(p.lower() for p in g["matcher"].split("|"))
+            hs = g.get("hooks")
+            if isinstance(hs, list):
+                new_hs = []
+                for h in hs:
+                    if isinstance(h, dict) and isinstance(h.get("command"), str):
+                        h = {**h, "command": _DSH_GUARD_CMD.sub(r"python3 \1dsh-guard-adapter.py", h["command"])}
+                    new_hs.append(h)
+                g["hooks"] = new_hs
+            copied.append(g)
+        out[event] = copied
+    return out
+
+
+def _dsh_hooks_patch(ctx: SpawnContext) -> Path | None:
+    """Generate the per-role dsh hooks config and mount the Claude-Code hooks bridge.
+
+    dsh has no --settings, so the worker-guard PreToolUse hooks from roles/settings/<role>.json.in (key `hooks`)
+    cannot reach it through settings. The `dsh-hooks-claude-code` bridge reads one hooks.json at process start
+    (configPath), so the config is written per role and the bridge is injected through a `--patch` overlay.
+
+    Returns the patch file path, or None when the role has no `hooks` key (nothing to guard against).
+    """
+    hooks = (ctx.settings or {}).get("hooks")
+    if not hooks:
+        return None
+    home = ctx.home.resolve()
+    run_dir = home / "run"
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    hooks_path = run_dir / f"dsh-hooks-{ctx.role}.json"
+    patch_path = run_dir / f"dsh-hooks-{ctx.role}.patch.yml"
+    try:
+        hooks_path.write_text(json.dumps(_dsh_hooks(hooks), indent=2) + "\n", encoding="utf-8")
+    except (OSError, TypeError):
+        return None
+    patch = (
+        "# Generated by hivemill: mounts @deepseek-ai/dsh-hooks-claude-code on the role hooks config. "
+        "configPath is read once per process, so the file is per role and --role is baked into each guard command.\n"
+        "- insert:\n"
+        "  - id: worker-guard-hooks\n"
+        "    name: '@deepseek-ai/dsh-hooks-claude-code'\n"
+        "    config:\n"
+        f"      configPath: '{hooks_path}'\n"
+    )
+    try:
+        patch_path.write_text(patch, encoding="utf-8")
+    except OSError:
+        return None
+    return patch_path
+
+
 def _plan_dsh(ctx: SpawnContext) -> SpawnPlan:
     """DeepSeek Harness via `dsh --profile headless` on the subprocess path (herdr has no dsh kind)."""
     if ctx.evaluator or ctx.role == "evaluator":
@@ -366,7 +477,15 @@ def _plan_dsh(ctx: SpawnContext) -> SpawnPlan:
         raise FileNotFoundError(
             "dsh runtime: dsh not on PATH; install @deepseek-ai/dsh or set DSH_BIN")
     task = ctx.kickoff
-    if (ctx.prompt_text or "").strip():
+    role_prompt = ""
+    if ctx.append_prompt_file:
+        try:
+            role_prompt = ctx.append_prompt_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            role_prompt = ""
+    if role_prompt.strip():
+        task = role_prompt.strip() + DSH_ROLE_PROMPT_SEPARATOR + ctx.kickoff
+    elif (ctx.prompt_text or "").strip():
         task = ctx.prompt_text.strip() + "\n\n" + ctx.kickoff
     mode = dsh_permission_mode(ctx.role)
     # A provider-qualified model id gets its own profile: the headless app has no --model flag. Claude ids carry
@@ -379,6 +498,12 @@ def _plan_dsh(ctx: SpawnContext) -> SpawnPlan:
         ensure_dsh_profile(dsh_home(), profile, model, effort)
     argv = [binary, "--profile", profile or "headless", "--json",
             "--permission-mode", mode, "--approval-policy", "never"]
+    patch = _dsh_hooks_patch(ctx)
+    if patch:
+        # --patch is a launcher flag: it must come BEFORE --profile, or dsh passes it to the app and fails
+        # with "unknown option '--patch'".
+        i = argv.index("--profile")
+        argv[i:i] = ["--patch", str(patch)]
     if ctx.resume:
         # --session-id adopts an existing persisted session; an unknown id is an error
         argv += ["--session-id", ctx.resume]
@@ -392,6 +517,8 @@ def _plan_dsh(ctx: SpawnContext) -> SpawnPlan:
         (f"model {model} via profile {profile}" if profile
          else "model comes from the dsh headless profile (no provider-qualified model id)"),
     ]
+    if patch:
+        notes.append(f"worker-guard hooks mounted via --patch {patch}")
     return SpawnPlan(runtime="dsh", argv=argv, herdr_kind=None, launch="subprocess", binary=binary,
                      notes=notes, session_id=sid, workspace=Path(ctx.cwd).resolve())
 
