@@ -202,9 +202,14 @@ profile names (`CLINE_API_KEY` for Cline). The key is read from the launching en
 profile. The runner binary itself must be reachable from the session: a dsh workspace-write sandbox does not see paths
 outside the clone and `<home>`, so keep `hivemill` in `<home>/bin` (the session PATH starts there).
 
-Known limits, not yet built: token and dollar accounting still reads Claude transcripts, so a dsh run reports $0.00 and
-`session.ended` carries zeros; events still say `harness: claude-code`; there is no live pane to watch, only the log and
-`hivemill run status`; and the planner path is untested on dsh.
+Tokens and money: when a dsh process exits the runner sums the `usage` of its `step_end` lines, adds it to the
+session's total (`<home>/state/hivemill/dsh/<name>.usage.json`), and prices it at DeepSeek's list price for
+V4.1-Flash-1017 (peak $0.30 input / $0.006 cache read / $1.20 output per million, off-peak half; peak is UTC 01:00–04:00
+and 06:00–10:00, Monday to Friday). The NDJSON has no per-call timestamps, so a process is priced by the peak window of
+its start time. `session.ended` then carries the tokens and the cost, and a run's events name `harness: dsh`.
+
+Still missing: there is no live pane to watch, only the log and `hivemill run status`; and the planner path is untested
+on dsh.
 
 ## Running unattended
 

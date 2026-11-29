@@ -95,7 +95,7 @@ func (r *Runner) ReportRows() ([]Row, error) {
 			ids = append(ids, sid)
 		}
 	}
-	costs := map[string]float64{}
+	costs := r.sessionCosts(ids)
 	use := SessionUsages(r.Env.UserHome, ids)
 	for sid, u := range use {
 		costs[sid] = u.USD

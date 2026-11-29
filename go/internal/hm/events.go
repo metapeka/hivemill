@@ -44,6 +44,9 @@ func (l Log) Emit(kind string, r *Run, e Event) error {
 	e.Event = kind
 	if e.Harness == "" { // a future adapter names its own harness; Claude Code is the default
 		e.Harness = Harness
+		if r != nil && r.Runtime == "dsh" {
+			e.Harness = "dsh"
+		}
 	}
 	if e.Machine == "" {
 		e.Machine = MachineName(l.Machine)

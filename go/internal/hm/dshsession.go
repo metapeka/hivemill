@@ -30,7 +30,8 @@ type dshProc struct {
 	PID     int    `json:"pid"`
 	Log     string `json:"log"`
 	Started string `json:"started"`
-	Exit    *int   `json:"exit,omitempty"`
+	Exit      *int   `json:"exit,omitempty"`
+	UsageDone bool   `json:"usage_done,omitempty"` // the process's tokens were added to the session's totals
 }
 
 // runtimeFor is the session runtime of a runner role: "claude" unless `agent_runtimes` names dsh for it. The runner's
@@ -253,6 +254,7 @@ func (r *Runner) waitDsh(p *dshProc, cmd *exec.Cmd) {
 	}
 	p.Exit = &code
 	_ = r.writeDshProc(p)
+	r.finalizeDsh(p.Name) // the runner process may exit first: Advance finalizes too, and the flag keeps it once
 }
 
 func (r *Runner) writeDshProc(p *dshProc) error {

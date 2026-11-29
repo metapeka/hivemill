@@ -113,7 +113,7 @@ func (r *Runner) BuildDigest(day time.Time) (*Digest, error) {
 	for id := range ids {
 		all = append(all, id)
 	}
-	costs := SessionCosts(r.Env.UserHome, all)
+	costs := r.sessionCosts(all)
 	for _, x := range day0 {
 		d.USD += costs[x.SID]
 		d.USDByRole[x.Role] += costs[x.SID]

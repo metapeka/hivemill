@@ -176,7 +176,7 @@ func (r *Runner) ReadCaps(now time.Time) Caps {
 	if len(ids) == 0 {
 		return c
 	}
-	for sid, usd := range SessionCosts(r.Env.UserHome, ids) {
+	for sid, usd := range r.sessionCosts(ids) {
 		c.WeekUSD += usd
 		if s := sess[sid]; !s.at.Before(day) {
 			c.TodayUSD[project[s.task]] += usd
@@ -263,7 +263,7 @@ func (r *Runner) overBudget(run *Run) bool {
 		ids = append(ids, s.SID)
 	}
 	total := 0.0
-	for _, v := range SessionCosts(r.Env.UserHome, ids) {
+	for _, v := range r.sessionCosts(ids) {
 		total += v
 	}
 	if total <= limit {

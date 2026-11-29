@@ -93,6 +93,10 @@ func (r *Runner) endSessions(run *Run) float64 {
 	total := 0.0
 	for _, s := range sess {
 		u := use[s.SID]
+		if run.Runtime == "dsh" { // no Claude transcript: the NDJSON usage recorded at each process exit
+			d := r.dshUsageOf(s.Agent)
+			u = SessUsage{USD: math.Round(d.USD*10000) / 10000, Input: d.Input, Output: d.Output, CacheRead: d.CacheRead}
+		}
 		c := u.USD
 		total += c
 		_ = r.Log.Emit("session.ended", run, Event{Session: s.SID, Role: s.Role, Model: s.Model, Effort: s.Effort, CostUSD: &c,

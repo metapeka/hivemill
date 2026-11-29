@@ -721,6 +721,7 @@ func (r *Runner) Advance(task string, list []Terminal, listed bool) (string, err
 	}
 	// A dsh session is a process, not an hc terminal: when it exits, the runner does what the Stop hook does for Claude.
 	if run.Runtime == "dsh" && (run.State == Working || run.State == Judging) && !r.dshRunning(dshSessionName(run)) {
+		r.finalizeDsh(dshSessionName(run))
 		if run.State == Working {
 			r.finishDshWorking(run)
 		} else {

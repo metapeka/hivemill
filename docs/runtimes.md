@@ -169,7 +169,7 @@ dsh is not a terminal agent. What differs from Claude Code:
 | Session id | `--session-id <uuid>` on the first start; `--resume` later | `--session-id` is resume-only: the first run gets no id, resume passes the id from the first NDJSON line |
 | Model | `--model claude-…` | a generated profile per model+effort (`dshharness.EnsureProfile`), because headless dsh has no `--model` flag |
 | Credentials | Claude login | the provider key named by the profile (`CLINE_API_KEY` for Cline) in the launching environment; never in a profile file |
-| Tokens and cost | Claude transcripts | NDJSON `usage` at `step_end`/`turn_end` (not yet read by `web/tokens.py`, so `hivemill report` shows $0.00) |
+| Tokens and cost | Claude transcripts | NDJSON `usage` at `step_end`, summed per process and priced per million tokens (see below) |
 | Guard | worker-guard hooks | no hooks: the dsh sandbox (`--permission-mode workspace-write|read-only`, `--approval-policy never`) is the boundary |
 
 The read-only roles (`judge`, `reviewer`, `evaluator` in dsh terms) run with `--permission-mode read-only`. The
@@ -178,3 +178,13 @@ skilleval evaluator stays on Claude.
 Output is NDJSON, one object per line: `session` (id, cwd), `status` (turns, steps, `usage`), `thinking`, `text`,
 `tool_call`, `tool_result`, `final` (`text`, `reason.kind`). A run that ends with `reason.kind: completed` wrote its
 answer to `final.text`; any other kind is an error whose message is in `reason.error.message`.
+
+### Tokens and money
+
+`hivemill` sums the `usage` object of every `step_end` line (`inputTokens`, `outputTokens`, `cacheReadTokens`) when a dsh
+process exits, keeps the total per session name under `<home>/state/hivemill/dsh/<name>.usage.json`, and prices it at
+DeepSeek's list prices for V4.1-Flash-1017 (deepseek-flash), checked 2026-11-29: peak $0.30 input, $0.006 cache read,
+$1.20 output per million; off-peak half. Peak is UTC 01:00–04:00 and 06:00–10:00, Monday to Friday (04:00–07:00 and
+09:00–13:00 MSK); Chinese public holidays are not modelled. The NDJSON has no per-call timestamps, so one process's
+tokens are priced with the peak rate of its start time. `session.ended` carries the tokens and the cost, `hivemill
+report` and the digest use it, and the task budget counts it.
