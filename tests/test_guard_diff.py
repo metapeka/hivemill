@@ -1,4 +1,8 @@
+"""Guard-diff tests. The real-corpus pass is ~35 min on a 12-core box (8 slices x ~260 s); give the run
+`timeout 2700`. One run at a time: the module holds an flock under /tmp, so a second copy skips instead of
+flooding the box with hook subprocesses."""
 import contextlib
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -10,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +30,54 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "ci", "guard_diff.py")
 CORPUS = os.path.join(ROOT, "ci", "guard_corpus.json")
 HOOK = os.path.join(ROOT, "roles", "hooks", "worker-guard.py")
+
+_LOCK = None
+
+
+def _guard_diff_lock_path():
+    """One lock per user: two checkouts (or two copies) flood the box with hook subprocesses (load 17-20 on 12 cores)."""
+    return os.path.join(tempfile.gettempdir(), f"hivemill-guard-diff-{os.getuid()}.lock")
+
+
+def _sweep_stale_tmp(max_age=24 * 3600):
+    """Remove the temp dirs a SIGKILLed run left behind; the shared fixtures are recreated on demand."""
+    now = time.time()
+    root = tempfile.gettempdir()
+    for name in os.listdir(root):
+        if not name.startswith(("zz-test-gdhome-", "zz-test-gd-corpus-", "guard-diff-seed-")):
+            continue
+        p = os.path.join(root, name)
+        try:
+            if now - os.stat(p).st_mtime < max_age:
+                continue
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                os.unlink(p)
+        except OSError:
+            pass
+
+
+def _acquire_lock():
+    global _LOCK
+    _LOCK = open(_guard_diff_lock_path(), "a+")
+    try:
+        fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        _LOCK.close()
+        _LOCK = None
+        raise unittest.SkipTest(f"another tests.test_guard_diff run holds {_guard_diff_lock_path()}; not starting a second copy")
+    _sweep_stale_tmp()
+
+
+def _release_lock():
+    global _LOCK
+    if _LOCK is not None:
+        try:
+            fcntl.flock(_LOCK, fcntl.LOCK_UN)
+        finally:
+            _LOCK.close()
+            _LOCK = None
 
 
 def _in_git_work_tree():
@@ -565,6 +619,8 @@ class CorpusSanityTests(unittest.TestCase):
             got = [hook_rc(j[0], j[1], j[2], h, j[4]) for j, h in zip(jobs, hm)]
             for i in range(0, len(jobs), 17):  # the real entry point on a sample of the same jobs
                 j = jobs[i]
+                # this check runs longer than GuardExportMaxAge: the Go guard fails closed on a stale export
+                guard_diff.refresh_guard_export_if_stale(hm[i], threading.Lock())
                 self.assertEqual(hook_rc_subprocess(j[0], j[1], j[2], hm[i], j[4]), got[i], j)
         wrong = [(j, g) for j, g in zip(jobs, got) if g != want]
         self.assertEqual(wrong, [], f"{key}: expected exit {want} on the current hook")
@@ -609,6 +665,7 @@ class CorpusSanityTests(unittest.TestCase):
         # the shipped corpus against the hook in this checkout, base = HEAD: the hook is the same file
         # T-0745: an empty FACTORY_HOME, else the live DB's public_text_repos makes the hook block corpus commit text
         # T-1103: the full corpus no longer fits one 600s guard_diff subprocess (CI cap); slice, never drop lines.
+        # ~260 s per slice on a 12-core ext4 box (Nov 2026): the full pass is ~35 min; run with timeout 2700.
         chunk_size = 3400
         with tempfile.TemporaryDirectory(prefix="zz-test-gdhome-") as home:
             env = {**os.environ, "FACTORY_HOME": home}
@@ -854,16 +911,21 @@ _LOAD_PIN = {}
 
 
 def setUpModule():
-    """T-0905 (M16816): local runs are load-gated; pin load1 low so these tests do not depend on the box's real load."""
+    """T-0905 (M16816): local runs are load-gated; pin load1 low so these tests do not depend on the box's real load.
+    One run at a time: a second copy would multiply the hook subprocesses that saturate the box."""
+    _acquire_lock()
     _LOAD_PIN["old"] = os.environ.get("FACTORY_LOADAVG")
     os.environ["FACTORY_LOADAVG"] = "0"
 
 
 def tearDownModule():
-    if _LOAD_PIN["old"] is None:
-        os.environ.pop("FACTORY_LOADAVG", None)
-    else:
-        os.environ["FACTORY_LOADAVG"] = _LOAD_PIN["old"]
+    try:
+        if _LOAD_PIN["old"] is None:
+            os.environ.pop("FACTORY_LOADAVG", None)
+        else:
+            os.environ["FACTORY_LOADAVG"] = _LOAD_PIN["old"]
+    finally:
+        _release_lock()
 
 
 QA_TEMPLATE = os.path.join(ROOT, "roles", "settings", "qa.json.in")
