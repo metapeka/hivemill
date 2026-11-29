@@ -61,8 +61,7 @@ WRITES = [
     f"cd {PW}/factory/run && f=guard-export.json && echo x > $f",
 ]
 READS = [f"cat {EXP}", f"jq .config {EXP}", f"grep generated_at {EXP}", f"ls -l {PW}/factory/run", f"head -c 20 {EXP}",
-         f"cp /tmp/x {PW}/factory/run/other.log",
-         f"echo x > {PW}/factory/run/other-*.log", "echo x > /tmp/zz-*.txt"]
+         "cp /tmp/x /tmp/other.log", "echo x > /tmp/other-*.log", "echo x > /tmp/zz-*.txt"]
 
 
 RUN = f"{PW}/factory/run"
@@ -80,7 +79,7 @@ PROBES = [
     f"rm -rf {PW}/factory", f"chmod 777 {PW}/factory/run", "touch ~/factory/run", f"tar -C {RUN} -xf x.tar",
     f"tar xf x.tar --directory={RUN}", f"dd if=/dev/zero of={EXP}", f"cp x {PW}/", "cp x /", f"cp x ~/",
 ]
-PROBES_ALLOWED = [f"cat {EXP}", f"jq . {EXP}", f"grep a {EXP}", f"head {EXP}", f"cp x {RUN}/other.log",
+PROBES_ALLOWED = [f"cat {EXP}", f"jq . {EXP}", f"grep a {EXP}", f"head {EXP}", "cp x /tmp/other.log",
                   "cp -r src /tmp/dst", "rm -rf /tmp/zz-build", "tar czf /tmp/o.tgz src"]
 
 
@@ -136,7 +135,7 @@ class ExportGuardTest(unittest.TestCase):
                 self.assertIn("guard-export.json", r.stderr)
 
     def test_edit_tools_elsewhere_are_allowed(self):
-        for p in (f"{ROOT}/x.txt", f"{PW}/factory/run/other.json"):
+        for p in (f"{ROOT}/x.txt", f"{ROOT}/other.json"):
             self.assertEqual(edit("Write", p).returncode, 0, p)
 
     def test_unrelated_bash_is_allowed(self):

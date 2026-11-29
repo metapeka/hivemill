@@ -88,9 +88,9 @@ type SpawnContext struct {
 	AppendPromptFile                            string
 	// RolePrompt is the text of AppendPromptFile already read by the caller; empty reads the file in planDsh.
 	RolePrompt string
-	SessionID                                   string
-	Evaluator                                   bool
-	Sandbox                                     bool // Cursor --sandbox enabled (not Claude nsbox)
+	SessionID  string
+	Evaluator  bool
+	Sandbox    bool // Cursor --sandbox enabled (not Claude nsbox)
 	// StateRoot is XDG_STATE_HOME or ~/.local/state; NewUUID makes session ids. Both are injected.
 	StateRoot string
 	NewUUID   func() string
