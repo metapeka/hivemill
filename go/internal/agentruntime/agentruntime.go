@@ -376,7 +376,7 @@ func planDsh(ctx SpawnContext) (SpawnPlan, error) {
 	if err != nil {
 		return SpawnPlan{}, err
 	}
-	if patch, err := dshharness.WriteHooksPatch(filepath.Join(ctx.Home, "run"), ctx.Role, dshRoleHooks(ctx)); err != nil {
+	if patch, err := dshharness.WriteHooksPatch(filepath.Join(ctx.Home, "run"), ctx.Role, dshRoleHooks(ctx), ctx.SettingsPath); err != nil {
 		return SpawnPlan{}, err
 	} else if patch != "" {
 		argv = insertPatch(argv, patch)

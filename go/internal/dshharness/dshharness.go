@@ -251,14 +251,68 @@ func dshToolMatcher(m string) string {
 // the guard the settings already name, so the path follows the live home.
 var dshGuardCmd = regexp.MustCompile(`(?:sh|python3)\s+(\S*/roles/hooks/)worker-guard(?:\.py)?`)
 
-func dshGuardCommand(cmd string) string {
-	return dshGuardCmd.ReplaceAllString(cmd, "python3 ${1}dsh-guard-adapter.py")
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func dshGuardCommand(cmd, settingsPath string) string {
+	out := dshGuardCmd.ReplaceAllString(cmd, "python3 ${1}dsh-guard-adapter.py")
+	if out != cmd && settingsPath != "" {
+		out += " --settings " + shellQuote(settingsPath)
+	}
+	return out
+}
+
+// dshHasEditDeny reports whether the rendered role settings carry an Edit(...) deny rule.
+func dshHasEditDeny(settingsPath string) bool {
+	if settingsPath == "" {
+		return false
+	}
+	b, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return false
+	}
+	var s struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if json.Unmarshal(b, &s) != nil {
+		return false
+	}
+	for _, r := range s.Permissions.Deny {
+		if r == "Edit" || (strings.HasPrefix(r, "Edit(") && strings.HasSuffix(r, ")")) {
+			return true
+		}
+	}
+	return false
+}
+
+func dshEditMatcher(g map[string]any) bool {
+	m, ok := g["matcher"].(string)
+	if !ok {
+		return false
+	}
+	for _, p := range strings.Split(m, "|") {
+		if p == "edit" || p == "write" {
+			return true
+		}
+	}
+	return false
 }
 
 // dshHooks copies a role's hooks with dsh tool names in the PreToolUse/PostToolUse matchers and the guard adapter in
-// every command; other events keep theirs (a SessionStart matcher is a session source, not a tool).
-func dshHooks(hooks map[string]any) map[string]any {
+// every command; other events keep theirs (a SessionStart matcher is a session source, not a tool). The rendered
+// settings path lets the adapter enforce the Edit(...) deny rules dsh has no Claude permissions layer for; a role
+// whose settings gate edits only in permissions.deny gets an Edit/Write group too.
+func dshHooks(hooks map[string]any, settingsPath, role string) map[string]any {
 	out := make(map[string]any, len(hooks))
+	firstCmd := ""
 	for event, v := range hooks {
 		if event != "PreToolUse" && event != "PostToolUse" {
 			out[event] = v
@@ -296,7 +350,11 @@ func dshHooks(hooks map[string]any) map[string]any {
 						for k, vv := range hm {
 							h2[k] = vv
 						}
-						h2["command"] = dshGuardCommand(cmd)
+						newCmd := dshGuardCommand(cmd, settingsPath)
+						h2["command"] = newCmd
+						if event == "PreToolUse" && firstCmd == "" && newCmd != cmd {
+							firstCmd = newCmd
+						}
 						nh = append(nh, h2)
 						continue
 					}
@@ -308,13 +366,44 @@ func dshHooks(hooks map[string]any) map[string]any {
 		}
 		out[event] = copied
 	}
+	if dshHasEditDeny(settingsPath) {
+		pre, _ := out["PreToolUse"].([]any)
+		has := false
+		for _, g := range pre {
+			if gm, ok := g.(map[string]any); ok && dshEditMatcher(gm) {
+				has = true
+				break
+			}
+		}
+		if !has {
+			cmd := firstCmd
+			if cmd == "" && settingsPath != "" {
+				live := filepath.Dir(filepath.Dir(filepath.Dir(settingsPath)))
+				cmd = "python3 " + shellQuote(filepath.Join(live, "roles", "hooks", "dsh-guard-adapter.py"))
+				if role != "" {
+					cmd += " --role " + shellQuote(role)
+				}
+				cmd += " --settings " + shellQuote(settingsPath)
+			}
+			if cmd != "" {
+				pre = append(pre, map[string]any{
+					"matcher": "edit|write|multiedit|notebookedit",
+					"hooks": []any{map[string]any{
+						"type": "command", "command": cmd, "timeout": 120, "onFailure": "block",
+					}},
+				})
+				out["PreToolUse"] = pre
+			}
+		}
+	}
 	return out
 }
 
 // WriteHooksPatch writes the per-role hooks config and the --patch overlay that mounts the Claude Code hooks
 // bridge on it. The bridge reads one configPath per process and each guard command carries its own --role, so
-// the file is per role. Returns the patch path; "" when there are no hooks to mount.
-func WriteHooksPatch(dir, role string, hooks map[string]any) (string, error) {
+// the file is per role. The rendered settings path lets the adapter enforce Edit(...) deny rules. Returns the
+// patch path; "" when there are no hooks to mount.
+func WriteHooksPatch(dir, role string, hooks map[string]any, settingsPath string) (string, error) {
 	if len(hooks) == 0 {
 		return "", nil
 	}
@@ -322,7 +411,7 @@ func WriteHooksPatch(dir, role string, hooks map[string]any) (string, error) {
 		return "", fmt.Errorf("dsh hooks: %w", err)
 	}
 	hooksPath := filepath.Join(dir, "dsh-hooks-"+slug(role)+".json")
-	body, err := json.MarshalIndent(dshHooks(hooks), "", "  ")
+	body, err := json.MarshalIndent(dshHooks(hooks, settingsPath, role), "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("dsh hooks: %w", err)
 	}

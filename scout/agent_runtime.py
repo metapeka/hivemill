@@ -392,16 +392,35 @@ def ensure_dsh_profile(home: str, profile: str, model: str, effort: str = "") ->
 _DSH_GUARD_CMD = re.compile(r"(?:sh|python3)\s+(\S*/roles/hooks/)worker-guard(?:\.py)?")
 
 
-def _dsh_hooks(hooks):
+def _dsh_edit_denies(settings):
+    """The Edit(...) rules of the rendered role settings; [] when there are none."""
+    perms = settings.get("permissions") if isinstance(settings, dict) else None
+    deny = perms.get("deny") if isinstance(perms, dict) else None
+    if not isinstance(deny, list):
+        return []
+    return [r for r in deny if isinstance(r, str) and (r == "Edit" or (r.startswith("Edit(") and r.endswith(")")))]
+
+
+def _dsh_edit_matcher(g):
+    m = g.get("matcher") if isinstance(g, dict) else None
+    return isinstance(m, str) and bool({"edit", "write"} & set(m.split("|")))
+
+
+def _dsh_hooks(hooks, settings_path=None, role=None, add_edit=False):
     """Copy of a role's `hooks` with dsh tool names and the dsh guard adapter.
 
     The bridge compares Claude literal matchers exactly (matcher.ts: pattern.split('|').includes(query)) and dsh
     names its tools lower-case (bash, edit, write, read, grep). An untranslated `Bash` never selects `bash`, so
     the guard would be mounted and never called. worker-guard itself returns 0 for any tool_name but "Bash", hence
     the adapter in every command. Non-tool events keep their matcher (SessionStart matches a source).
+
+    `settings_path` is baked into every adapter command: dsh has no Claude permissions layer, so the adapter
+    reads the rendered role settings to enforce the Edit(...) deny rules. `add_edit` adds a PreToolUse Edit/Write
+    group for a role whose settings gate edits only in `permissions.deny` (boss, director, lead).
     """
     if not isinstance(hooks, dict):
         return hooks
+    first_cmd = None
     out = {}
     for event, groups in hooks.items():
         if event not in ("PreToolUse", "PostToolUse") or not isinstance(groups, list):
@@ -420,11 +439,30 @@ def _dsh_hooks(hooks):
                 new_hs = []
                 for h in hs:
                     if isinstance(h, dict) and isinstance(h.get("command"), str):
-                        h = {**h, "command": _DSH_GUARD_CMD.sub(r"python3 \1dsh-guard-adapter.py", h["command"])}
+                        cmd = _DSH_GUARD_CMD.sub(r"python3 \1dsh-guard-adapter.py", h["command"])
+                        if cmd != h["command"]:
+                            if settings_path:
+                                cmd += " --settings " + shlex.quote(str(settings_path))
+                            if event == "PreToolUse" and first_cmd is None:
+                                first_cmd = cmd
+                        h = {**h, "command": cmd}
                     new_hs.append(h)
                 g["hooks"] = new_hs
             copied.append(g)
         out[event] = copied
+    if add_edit and not any(_dsh_edit_matcher(g) for g in out.get("PreToolUse", [])):
+        cmd = first_cmd
+        if not cmd and settings_path:
+            live = Path(settings_path).resolve().parent.parent.parent
+            cmd = f"python3 {shlex.quote(str(live / 'roles' / 'hooks' / 'dsh-guard-adapter.py'))}"
+            if role:
+                cmd += f" --role {shlex.quote(str(role))}"
+            cmd += " --settings " + shlex.quote(str(settings_path))
+        if cmd:
+            out.setdefault("PreToolUse", []).append({
+                "matcher": "edit|write|multiedit|notebookedit",
+                "hooks": [{"type": "command", "command": cmd, "timeout": 120, "onFailure": "block"}],
+            })
     return out
 
 
@@ -435,9 +473,14 @@ def _dsh_hooks_patch(ctx: SpawnContext) -> Path | None:
     cannot reach it through settings. The `dsh-hooks-claude-code` bridge reads one hooks.json at process start
     (configPath), so the config is written per role and the bridge is injected through a `--patch` overlay.
 
+    The rendered settings path is baked into the adapter commands: dsh has no Claude `permissions.deny` layer, so
+    the adapter enforces the Edit(...) rules itself. A role whose settings gate edits only in `permissions.deny`
+    (boss, director, lead) gets an Edit/Write PreToolUse group too.
+
     Returns the patch file path, or None when the role has no `hooks` key (nothing to guard against).
     """
-    hooks = (ctx.settings or {}).get("hooks")
+    settings = ctx.settings or {}
+    hooks = settings.get("hooks")
     if not hooks:
         return None
     home = ctx.home.resolve()
@@ -449,7 +492,9 @@ def _dsh_hooks_patch(ctx: SpawnContext) -> Path | None:
     hooks_path = run_dir / f"dsh-hooks-{ctx.role}.json"
     patch_path = run_dir / f"dsh-hooks-{ctx.role}.patch.yml"
     try:
-        hooks_path.write_text(json.dumps(_dsh_hooks(hooks), indent=2) + "\n", encoding="utf-8")
+        mounted = _dsh_hooks(hooks, settings_path=ctx.settings_path, role=ctx.role,
+                             add_edit=bool(_dsh_edit_denies(settings)))
+        hooks_path.write_text(json.dumps(mounted, indent=2) + "\n", encoding="utf-8")
     except (OSError, TypeError):
         return None
     patch = (

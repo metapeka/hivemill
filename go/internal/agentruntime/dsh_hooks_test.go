@@ -75,6 +75,67 @@ func TestPlanDshWithoutHooksKeyMountsNoPatch(t *testing.T) {
 	}
 }
 
+func TestPlanDshAddsEditDenyGroup(t *testing.T) {
+	t.Setenv("DSH_BIN", "/opt/dsh")
+	home := t.TempDir()
+	settings := filepath.Join(home, "director.json")
+	cfg := `{"permissions":{"deny":["Edit"]},` +
+		`"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command",` +
+		`"command":"sh /live/factory/roles/hooks/worker-guard --hq","timeout":120,"onFailure":"block"}]}]}}`
+	if err := os.WriteFile(settings, []byte(cfg), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	ctx := SpawnContext{Role: "director", Name: "d1", Cwd: "/w", Kickoff: "do the task", Home: home,
+		SettingsPath: settings, NewUUID: func() string { return "U" }}
+	if _, err := PlanSpawn("dsh", ctx); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(home, "run", "dsh-hooks-director.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{`"matcher": "edit|write|multiedit|notebookedit"`, "--hq", "--settings"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("hooks file lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Count(s, "dsh-guard-adapter.py") != 2 {
+		t.Fatalf("want the Bash and Edit adapter commands:\n%s", s)
+	}
+}
+
+func TestPlanDshDoesNotDuplicateAnEditGroup(t *testing.T) {
+	t.Setenv("DSH_BIN", "/opt/dsh")
+	home := t.TempDir()
+	settings := filepath.Join(home, "coder.json")
+	cfg := `{"permissions":{"deny":["Edit(/live/**)"]},` +
+		`"hooks":{"PreToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command",` +
+		`"command":"sh /live/factory/roles/hooks/worker-guard --role coder","timeout":120,"onFailure":"block"}]}]}}`
+	if err := os.WriteFile(settings, []byte(cfg), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	ctx := SpawnContext{Role: "coder", Name: "c1", Cwd: "/w", Kickoff: "do the task", Home: home,
+		SettingsPath: settings, NewUUID: func() string { return "U" }}
+	if _, err := PlanSpawn("dsh", ctx); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(home, "run", "dsh-hooks-coder.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if got := strings.Count(s, `"matcher": "edit|write"`); got != 1 {
+		t.Fatalf("want one existing edit group, got %d:\n%s", got, s)
+	}
+	if strings.Contains(s, "edit|write|multiedit|notebookedit") {
+		t.Fatalf("a duplicate edit group was added:\n%s", s)
+	}
+	if !strings.Contains(s, "--settings") {
+		t.Fatalf("the existing edit command lacks --settings:\n%s", s)
+	}
+}
+
 func TestInsertPatchPosition(t *testing.T) {
 	// --patch is a launcher flag: it must sit before --profile, or dsh passes it to the app.
 	base := []string{"dsh", "--profile", "headless", "--json", "--permission-mode", "read-only",
