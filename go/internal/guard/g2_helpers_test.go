@@ -232,7 +232,7 @@ func g2HookMainIn(t testing.TB, pw string, argv []string, data string, stdout, s
 		t.Fatalf("g2HookMainIn: payload is not a JSON object: %q", data)
 	}
 	tool, _ := payload["tool_name"].(string)
-	return dispatch(tool, payload, role, hq, stderr)
+	return dispatch(tool, payload, role, hq, false, stderr)
 }
 
 // g2TempPw is a temp passwd home (symlinks resolved) holding .local/bin/<name> = body for each entry of bins, mode 0755.

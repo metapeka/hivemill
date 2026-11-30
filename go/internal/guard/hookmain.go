@@ -42,6 +42,12 @@ func HookMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (code in
 	hookPath, args := splitPyHook(args)
 	SetHookPath(hookPath)
 	role, hq := ParseHookArgs(args)
+	dsh := false
+	for _, a := range args {
+		if a == "--dsh" {
+			dsh = true
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, MaxHookInput+1))
 	if err != nil {
 		return failClosed(stderr, "hook error, failing closed: reading stdin: "+err.Error())
@@ -74,12 +80,12 @@ func HookMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (code in
 		// Python: `tool_name in {set}` raises TypeError on an unhashable value, which fails closed.
 		return failClosed(stderr, "hook error, failing closed: TypeError: unhashable type: '"+pyTypeName(tool)+"'")
 	case string:
-		return dispatch(tool, data, role, hq, stderr)
+		return dispatch(tool, data, role, hq, dsh, stderr)
 	}
 	return 0 // no tool name, or a non-string scalar: Python allows (it is not Bash)
 }
 
-func dispatch(tool string, data map[string]any, role string, hq bool, stderr io.Writer) int {
+func dispatch(tool string, data map[string]any, role string, hq, dsh bool, stderr io.Writer) int {
 	switch {
 	case !hq && IsResearcher(role) && (IsPersistEditTool(tool) || tool == "Read" || tool == "Grep"):
 		SessionID, _ = data["session_id"].(string)
@@ -127,7 +133,7 @@ func dispatch(tool string, data map[string]any, role string, hq bool, stderr io.
 		}
 	}
 	SessionID, _ = data["session_id"].(string)
-	if err := Check(cmd, cwd, role, hq); err != nil {
+	if err := check(cmd, cwd, role, hq, dsh); err != nil {
 		if IsDelegate(err) { // the only Delegate left is the fail-closed refusal (guard export unusable)
 			return closedExit(stderr, err.Error())
 		}

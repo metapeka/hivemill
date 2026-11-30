@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -214,6 +215,58 @@ class BossMergeTests(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 self.assertIn("Bash(gh pr merge:*)", f.read(), role)
         self.assertIn("--hq --role boss", json.dumps(cfg["hooks"]))
+
+
+class DshHqShellTests(unittest.TestCase):
+    """dsh HQ: no Claude permissions layer, so --dsh makes the guard enforce the settings' git/rm denies."""
+
+    def run_hook(self, cmd, args=("--hq", "--dsh"), env=None):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})
+        return hook_run(payload, list(args), env=env)
+
+    def blocked(self, cmd, env=None):
+        p = self.run_hook(cmd, env=env)
+        self.assertEqual(p.returncode, 2, (cmd, p.stderr))
+        self.assertIn("HQ deny rule", p.stderr)
+
+    def allowed(self, cmd, env=None):
+        p = self.run_hook(cmd, env=env)
+        self.assertEqual(p.returncode, 0, (cmd, p.stderr))
+
+    def test_git_writes_are_blocked(self):
+        for cmd in ("git commit -m x", "git push origin main", "git merge x", "git rebase main",
+                    "git reset --hard", "git -C /tmp push", "git -c alias.p=push p",
+                    "git -c alias.p=commit p", "git --exec-path=/tmp/evil status",
+                    "git --config-env=alias.p=ENV p", "git send-pack x",
+                    "git subtree push --prefix x origin main"):
+            self.blocked(cmd)
+
+    def test_git_reads_are_allowed(self):
+        for cmd in ("git status", "git log --oneline", "git fetch", "git -c alias.s=status s",
+                    "git -c alias.s=push status", "git merge-tree a b"):
+            self.allowed(cmd)
+
+    def test_rm_live_home_is_blocked(self):
+        with tempfile.TemporaryDirectory(prefix="zz-dsh-hq-") as d:
+            live = os.path.join(d, "live")
+            os.makedirs(os.path.join(live, "run", "settings"))
+            worktree = os.path.join(d, "worktree")
+            os.makedirs(worktree)
+            env = {**os.environ, "WORKER_GUARD_LIVE_HOME": live, "FACTORY_HOME": live}
+            for cmd in (f"rm -rf {live}", f"rm -rf {live}/docs", f"cd {live} && rm -rf .",
+                        f"cd {live}/docs && rm -rf .."):
+                self.blocked(cmd, env=env)
+            self.allowed(f"rm -rf {worktree}", env=env)
+
+    def test_dsh_flag_is_required(self):
+        p = self.run_hook("git commit -m x", args=("--hq",))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with tempfile.TemporaryDirectory(prefix="zz-dsh-hq-") as d:
+            live = os.path.join(d, "live")
+            os.makedirs(os.path.join(live, "run"))
+            env = {**os.environ, "WORKER_GUARD_LIVE_HOME": live, "FACTORY_HOME": live}
+            p = self.run_hook(f"rm -rf {live}", args=("--hq",), env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ type Analyzer struct {
 	shellAssigns     []string // env assignments of the shell command being analysed (T-0331)
 	unitRule         bool     // HQ mode: block mutating systemctl (workers keep the factory unit rule)
 	hqDeny           bool     // HQ mode: the HQ deny rule (hqDeny table, T-1500)
+	dshHQ            bool     // dsh HQ: no Claude permissions layer, so the guard enforces the settings' git/rm denies
 	text             string
 	ranFactory       bool
 	scrubWithFactory string
@@ -605,6 +606,18 @@ func (a *Analyzer) priv(words []string, depth int, piped bool, hstrs []string) e
 	if a.hqDeny {
 		if what := hqDenyHit(w, name, rest, a.Role); what != "" {
 			return &HqDenyBlock{Msg: what}
+		}
+	}
+	if a.dshHQ {
+		switch name {
+		case "git":
+			if err := a.gitHQ(rest); err != nil {
+				return err
+			}
+		case "rm", "rmdir", "unlink", "shred":
+			if err := a.rmHQ(name, rest); err != nil {
+				return err
+			}
 		}
 	}
 	if name == "find" {

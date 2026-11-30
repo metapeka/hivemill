@@ -730,6 +730,11 @@ func (a *Analyzer) cmd(words []string, depth int, piped, inLoose bool, hstrs, en
 			return err
 		}
 		if a.HQ {
+			name := pyBasename(words[0])
+			if name == "cd" || name == "pushd" || name == "popd" {
+				a.gitCd(name, words[1:])
+				a.cfgCd(name, words[1:])
+			}
 			return nil
 		}
 	}

@@ -222,6 +222,16 @@ func envOption(s string, i int) bool {
 
 // Check is a port of worker-guard.py:check. A nil result is exit 0; any error is a block (exit 2), see Explain.
 func Check(cmd, cwd, role string, hq bool) error {
+	return check(cmd, cwd, role, hq, false)
+}
+
+// CheckDsh is Check with the dsh HQ layer: dsh has no Claude permissions layer, so the guard enforces the
+// rendered settings' git commit/push and live-home rm denies itself.
+func CheckDsh(cmd, cwd, role string, hq bool) error {
+	return check(cmd, cwd, role, hq, true)
+}
+
+func check(cmd, cwd, role string, hq, dsh bool) error {
 	pt, err := newPublicText(cwd, cmd) // one PublicText for both passes: its directories and heredoc bodies carry over
 	if err != nil {
 		return err
@@ -234,6 +244,7 @@ func Check(cmd, cwd, role string, hq bool) error {
 	}
 	an.unitRule = hq
 	an.hqDeny = hq
+	an.dshHQ = dsh
 	if hq {
 		an.pt = pt
 	}

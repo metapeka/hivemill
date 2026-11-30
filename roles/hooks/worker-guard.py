@@ -943,6 +943,9 @@ DECLARERS = {"export", "declare", "typeset", "readonly", "local"}
 
 GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix",
                   "--config-env"}
+# HQ roles' settings deny these git subcommands. git_hq parses global options and one-shot aliases so -C or -c
+# cannot hide the subcommand; send-pack/http-push are the same push by another name.
+GIT_HQ_DENY = {"commit", "push", "merge", "rebase", "reset", "send-pack", "http-push"}
 GIT_READ_ONLY = {"status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "cat-file", "blame", "grep",
                  "describe", "fetch", "shortlog", "rev-list", "show-ref", "merge-base", "ls-remote",
                  "for-each-ref", "diff-tree", "diff-index", "name-rev", "version", "help"}
@@ -1863,6 +1866,7 @@ class Analyzer:
         self.shell_assigns = []  # env assignments of the shell command being analysed (T-0331)
         self.unit_rule = False  # HQ mode: block mutating systemctl (workers keep the factory unit rule)
         self.hq_deny = False  # HQ mode: the HQ deny rule (HQ_DENY table, T-1500)
+        self.dsh_hq = False  # dsh HQ: no Claude permissions layer, so the guard enforces the settings' git/rm denies
         self.text = ""
         self.ran_factory = False
         self.may_create_before = False
@@ -2421,6 +2425,11 @@ class Analyzer:
             what = hq_deny_hit(w, name, rest, self.role)
             if what:
                 raise HqDenyBlock(what)
+        if self.dsh_hq:
+            if name == "git":
+                self.git_hq(rest)
+            elif name in ("rm", "rmdir", "unlink", "shred"):
+                self.rm_hq(name, rest)
         if name == "find":
             for j, a in enumerate(rest):
                 if a in FIND_EXEC:
@@ -2553,6 +2562,79 @@ class Analyzer:
                 self.soft(self.script, val[1:], depth + 1)
             elif key.lower() in GIT_CMD_KEYS:
                 self.soft(self.script, val, depth + 1)
+
+    def git_hq(self, rest):
+        """The boss/director/lead settings deny git commit/push/merge/rebase/reset. Parse global options and
+        one-shot aliases so `git -C ... push` or `git -c alias.p=push p` cannot hide the subcommand."""
+        i, aliases = 0, {}
+        while i < len(rest) and rest[i].startswith("-"):
+            o = rest[i]
+            val = None
+            if o in GIT_VALUE_OPTS:
+                if o in ("--exec-path", "--config-env"):
+                    raise HqDenyBlock(f"git {o}")
+                if i + 1 < len(rest):
+                    val = rest[i + 1]
+                i += 2
+            elif o.startswith("-c") and not o.startswith("--") and len(o) > 2:
+                val, o = o[2:], "-c"
+                i += 1
+            elif o.startswith(("--git-dir=", "--work-tree=", "--namespace=", "--exec-path=",
+                               "--super-prefix=", "--config-env=")):
+                o, _, val = o.partition("=")
+                if o in ("--exec-path", "--config-env"):
+                    raise HqDenyBlock(f"git {o}")
+                i += 1
+            else:
+                if o in ("--exec-path", "--config-env"):
+                    raise HqDenyBlock(f"git {o}")
+                i += 1
+            if o == "-c" and val:
+                m = re.match(r"(?i)alias\.([^=]+)=(.*)$", val, re.S)
+                if m:
+                    aliases[m.group(1)] = m.group(2)
+        if i >= len(rest):
+            return
+        sub, args = rest[i], rest[i + 1:]
+        if is_dynamic(sub, True) or GLOB.search(sub) or "{" in sub:
+            raise HqDenyBlock(f"git {sub}")
+        if sub in aliases:
+            body = aliases[sub]
+            if body.startswith("!"):
+                return  # git_priv runs the shell text; an inner git call is checked again with --hq
+            try:
+                words = shlex.split(body)
+            except ValueError:
+                raise HqDenyBlock(f"git alias {sub}")
+            j = 0
+            while j < len(words) and words[j].startswith("-"):
+                j += 2 if words[j] in GIT_VALUE_OPTS else 1
+            first = words[j] if j < len(words) else ""
+            if (first in GIT_HQ_DENY or first.startswith("commit-")
+                    or (first == "subtree" and "push" in words[j + 1:])):
+                raise HqDenyBlock(f"git alias {sub}")
+        if sub in GIT_HQ_DENY or sub.startswith("commit-"):
+            raise HqDenyBlock(f"git {sub}")
+        if sub == "subtree" and "push" in args:
+            raise HqDenyBlock("git subtree push")
+
+    def rm_hq(self, name, rest):
+        """The boss/director/lead settings deny `rm -rf <live>`; block removing a live home or anything under it."""
+        for a in rest:
+            if a == "--" or a.startswith("-"):
+                continue
+            t = self.cfg_expand(a)
+            if "$" in t or "`" in t:
+                raise HqDenyBlock(f"`{name}` on {a!r}")
+            if not os.path.isabs(t):
+                if self.ccwd is None:
+                    raise HqDenyBlock(f"`{name}` on {a!r}")
+                t = os.path.join(self.ccwd, t)
+            cands = {os.path.normpath(t), os.path.realpath(t)}
+            for h in self.git_homes():
+                h = os.path.realpath(h)
+                if any(c == h or c.startswith(h + os.sep) for c in cands):
+                    raise HqDenyBlock(f"`{name}` on {a!r}")
 
     def interp_priv(self, name, rest):
         _, ci, unknown = interp_args(name, rest)
@@ -4868,6 +4950,10 @@ class Analyzer:
         if not in_loose:
             self.priv(words, depth, piped, hstrs)
             if self.hq and not (self.role == "lead" and self._lead_factory_goal_words(words)):
+                name = os.path.basename(words[0])
+                if name in ("cd", "pushd", "popd"):
+                    self.git_cd(name, words[1:])
+                    self.cfg_cd(name, words[1:])
                 return
         w, rest = words[0], words[1:]
         name = os.path.basename(w)
@@ -6344,7 +6430,7 @@ def lead_hq_goal_show_guard(an, cmd):
         an.cmd = real_cmd
 
 
-def check(cmd, cwd=None, role=None, hq=False):
+def check(cmd, cwd=None, role=None, hq=False, dsh=False):
     pt = PublicText(cwd, Analyzer(cwd).db_path())
     pt.raw = cmd
     pt.nopush = role in NO_PUSH_ROLES and not hq
@@ -6352,6 +6438,7 @@ def check(cmd, cwd=None, role=None, hq=False):
         an = Analyzer(cwd, role, True)
         an.unit_rule = hq
         an.hq_deny = hq
+        an.dsh_hq = dsh
         an.pt = pt if hq else None
         an.script(cmd)
     except PrivBlock:
@@ -6937,6 +7024,7 @@ def main():
     global SESSION_ID
     role = None
     hq = "--hq" in sys.argv[1:]
+    dsh = "--dsh" in sys.argv[1:]
     if "--role" in sys.argv[1:-1]:
         role = sys.argv[sys.argv.index("--role") + 1]
     claude = dynamic = False
@@ -6961,7 +7049,7 @@ def main():
         if not isinstance(cmd, str):
             raise ValueError("no command string")
         SESSION_ID = data.get("session_id") if isinstance(data.get("session_id"), str) else None
-        check(cmd, data.get("cwd"), role, hq)
+        check(cmd, data.get("cwd"), role, hq, dsh)
         return 0
     except UnitBlock as e:
         sys.stderr.write(f"worker-guard: blocked (`{e}`): mutating systemctl/systemd-run is not allowed for "

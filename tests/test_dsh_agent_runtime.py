@@ -175,11 +175,13 @@ class DshGuardAdapterTests(unittest.TestCase):
         self.live = Path(tmp.name) / "live"
         (self.live / "run").mkdir(parents=True)
 
-    def run_adapter(self, payload, role="coder", xenv=None):
+    def run_adapter(self, payload, role="coder", xenv=None, hq=False):
         env = {**os.environ, "WORKER_GUARD_LIVE_HOME": str(self.live),
                "FACTORY_HOME": str(self.live), "FACTORY_AGENT": "zz", "FACTORY_ROLE": role, **(xenv or {})}
-        return subprocess.run([sys.executable, str(ADAPTER), "--role", role],
-                              input=payload, capture_output=True, text=True, env=env, timeout=120)
+        args = [sys.executable, str(ADAPTER), "--role", role]
+        if hq:
+            args.append("--hq")
+        return subprocess.run(args, input=payload, capture_output=True, text=True, env=env, timeout=120)
 
     def payload(self, tool, inp):
         return json.dumps({"hook_event_name": "PreToolUse", "session_id": "s", "transcript_path": "",
@@ -230,6 +232,20 @@ class DshGuardAdapterTests(unittest.TestCase):
     def test_unreadable_payload_fails_closed(self):
         r = self.run_adapter("not json")
         self.assertEqual(r.returncode, 2)
+
+    def test_hq_bash_uses_the_dsh_guard(self):
+        for cmd, want in (("git commit -m x", 2), ("git push origin main", 2), ("git status", 0)):
+            r = self.run_adapter(self.payload("bash", {"command": cmd}), role="director", hq=True)
+            self.assertEqual(r.returncode, want, (cmd, r.stderr))
+        r = self.run_adapter(self.payload("bash", {"command": "git commit -m x"}), role="director", hq=True)
+        self.assertIn("HQ deny rule", r.stderr)
+
+    def test_hq_bash_cannot_remove_the_live_home(self):
+        r = self.run_adapter(self.payload("bash", {"command": f"rm -rf {self.live}"}), role="director", hq=True)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        r = self.run_adapter(self.payload("bash", {"command": f"rm -rf {self.live.parent / 'worktree'}"}),
+                             role="director", hq=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class DshGuardAdapterDenyTests(unittest.TestCase):

@@ -114,6 +114,8 @@ def main():
                 why = _edit_deny_reason(data, rules)
                 if why:
                     return _block(why)
+    if "--hq" in args and "--dsh" not in args:
+        args.append("--dsh")  # dsh has no Claude permissions layer: HQ needs the guard's git/rm denies
     here = os.path.dirname(os.path.realpath(__file__))
     try:
         r = subprocess.run(["sh", os.path.join(here, "worker-guard"), *args],
